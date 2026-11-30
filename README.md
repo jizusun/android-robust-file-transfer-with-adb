@@ -1,0 +1,43 @@
+# ADB bulk copy CLI
+
+A Bun CLI for bulk Android file copies over USB with `adb pull`. It reports approximate size, speed, file count, and elapsed time every five seconds.
+
+## Setup
+
+Install mise and Android Platform Tools. ADB must be available on `PATH`, set with `ADB_PATH`, or provided with `--adb`.
+
+From the project directory, install the pinned Bun version and run a copy:
+
+```sh
+mise trust .mise.toml
+mise install
+mise exec -- bun run src/cli.ts --source /sdcard/DCIM --destination ./DCIM-backup
+```
+
+The source and destination are required. Relative destination paths resolve from the current working directory. The destination must be empty.
+
+## CLI options
+
+```text
+-s, --source PATH          Android folder to copy
+-d, --destination PATH     Empty local destination folder
+    --adb PATH             ADB executable or command on PATH
+    --interval-seconds N   Progress update interval (default: 5)
+-h, --help                 Show help
+```
+
+For example, to copy a different Android folder:
+
+```sh
+mise exec -- bun run src/cli.ts --source /sdcard/Pictures --destination ./Pictures-backup
+```
+
+This uses plain `adb pull`; it does not resume partial files or skip files on rerun. Speed and progress are estimates based on files appearing locally.
+
+## Development
+
+The CLI and progress helpers are in `src/`; tests are in `tests/`. Run them with:
+
+```sh
+mise exec -- bun test
+```

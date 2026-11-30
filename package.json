@@ -1,0 +1,7 @@
+{
+  "name": "android-robust-file-transfer-with-adb",
+  "private": true,
+  "scripts": {
+    "test": "bun test"
+  }
+}
