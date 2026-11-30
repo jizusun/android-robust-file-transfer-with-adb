@@ -50,13 +50,27 @@ async function hasExistingFiles(folder: string): Promise<boolean> {
   }
 }
 
+async function assertBackupExists(target: string, contentsOnly: boolean): Promise<void> {
+  try {
+    if (!(await stat(target)).isDirectory()) throw new Error(`Backup path is not a directory: ${target}`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    const hint = contentsOnly ? "" : " If DEST is already the backup folder, add a trailing slash to SOURCE.";
+    throw new Error(`Backup folder does not exist: ${target}.${hint}`);
+  }
+}
+
 async function scanDirectory(root: string): Promise<DirectoryStats> {
   let bytes = 0;
   let files = 0;
   const pending = [root];
   while (pending.length) {
     const directory = pending.pop()!;
-    for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const entries = await readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      if (directory === root && error.code === "ENOENT") return [];
+      throw error;
+    });
+    for (const entry of entries) {
       const path = join(directory, entry.name);
       if (entry.isDirectory()) pending.push(path);
       else if (entry.isFile()) {
@@ -78,15 +92,16 @@ function waitForPullOrInterval(done: Promise<TransferResult>, milliseconds: numb
 }
 
 export async function runCopy(options: Options): Promise<number> {
-  const adb = resolveAdb(options.adbPath);
   const report = console.log;
   const layout = bulkLayout(options.source, options.destination, options.contentsOnly ?? false);
+  const bulk = !options.verifyOnly && !options.repair;
+  if (!bulk) await assertBackupExists(layout.target, options.contentsOnly ?? false);
+  const adb = resolveAdb(options.adbPath);
   if (options.forceBulk) {
     await mkdir(options.destination, { recursive: true });
     report(`Forced bulk copy: ${options.source} to ${layout.target}.`);
     return runNativeAdbPull(adb, layout.remote, options.destination, options.intervalSeconds);
   }
-  const bulk = !options.verifyOnly && !options.repair;
   const existingDirectory = bulk ? await inspectDestination(options.destination, false) : undefined;
   const update = bulk && await hasExistingFiles(layout.target);
   if (!(await isDeviceReady(adb))) throw new Error("No authorized Android device is ready.");
@@ -107,7 +122,7 @@ export async function runCopy(options: Options): Promise<number> {
   }
   let manifest: Manifest | undefined;
   if (options.repair && options.sourceCache) {
-    await assertCacheOutsideBackup(options.sourceCache, options.destination);
+    await assertCacheOutsideBackup(options.sourceCache, layout.target);
     report(`Android source cache: ${options.sourceCache}`);
     report(options.refreshSourceCache
       ? "Repair 1/4: Scan Android and refresh the saved source list."
@@ -123,20 +138,20 @@ export async function runCopy(options: Options): Promise<number> {
     manifest = await scanSource();
   }
   if (options.verifyOnly && manifest) {
-    return verifyDestination(manifest, options.destination, options.intervalSeconds, report);
+    return verifyDestination(manifest, layout.target, options.intervalSeconds, report);
   }
   if (options.repair && manifest) {
     report("Repair 2/4: Compare the local file paths and sizes with the source list.");
-    const scanLocal = (progress: ReportScanProgress) => readLocalManifest(options.destination, progress);
-    const destination = await scanForVerification("local folder", options.destination, options.intervalSeconds, scanLocal, report);
+    const scanLocal = (progress: ReportScanProgress) => readLocalManifest(layout.target, progress);
+    const destination = await scanForVerification("local folder", layout.target, options.intervalSeconds, scanLocal, report);
     const paths = filesNeedingRepair(manifest, destination);
     report(`Repair plan: ${paths.length} missing or wrong-size files.`);
     if (paths.length) {
       report("Repair 3/4: Pull only missing and wrong-size files.");
-      await repairFiles(adb, options.source, options.destination, manifest, paths, report);
+      await repairFiles(adb, options.source, layout.target, manifest, paths, report);
       report("Repair 4/4: Recheck the files just copied.");
       report(`Rechecking ${paths.length} repaired files.`);
-      const repaired = await readLocalFileSizes(options.destination, paths);
+      const repaired = await readLocalFileSizes(layout.target, paths);
       const differences = paths.filter((path) => repaired.get(path) !== manifest.get(path));
       if (differences.length) {
         for (const path of differences) report(`Still missing or wrong size: ${JSON.stringify(path)}`);
@@ -168,8 +183,8 @@ export async function runCopy(options: Options): Promise<number> {
   let previousBytes = 0;
   let previousSampleAt = started;
   if (!options.rsyncStyle) {
-    report(`Copying ${options.source} to ${options.destination}`);
-    report("Progress and speed are approximate. Ctrl+C stops the pull; rerunning recopies files.");
+    report(`Copying ${options.source} to ${layout.target}`);
+    report("Progress and speed are approximate. Ctrl+C stops the pull.");
   }
   function reportProgress(stats: DirectoryStats, now: number) {
     if (options.rsyncStyle && !options.progress) return;
@@ -181,7 +196,7 @@ export async function runCopy(options: Options): Promise<number> {
     while (!options.rsyncStyle || options.progress) {
       const done = await waitForPullOrInterval(transfer.done, options.intervalSeconds * 1000);
       if (done) break;
-      const stats = await scanDirectory(options.destination);
+      const stats = await scanDirectory(layout.target);
       const now = performance.now();
       reportProgress(stats, now);
       previousBytes = stats.bytes;
@@ -189,7 +204,7 @@ export async function runCopy(options: Options): Promise<number> {
     }
 
     const result = await transfer.done;
-    const stats = await scanDirectory(options.destination);
+    const stats = await scanDirectory(layout.target);
     reportProgress(stats, performance.now());
     if (result.exitCode !== 0) {
       if (!interrupted && process.platform === "win32" && isWindowsLongPathFailure(result.stderr)) {

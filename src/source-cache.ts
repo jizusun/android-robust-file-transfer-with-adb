@@ -1,7 +1,7 @@
 import { lstat, mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { cacheDirectoryFor, decodeSourceCache, encodeSourceCache, isInside } from "../lib/source-cache";
+import { cacheDirectoryFor, decodeSourceCache, encodeSourceCache, isInside, normalizeCachedSource } from "../lib/source-cache";
 import type { SourceIdentity } from "../lib/source-cache";
 import type { Manifest } from "../lib/verify";
 
@@ -28,7 +28,7 @@ export async function assertCacheOutsideBackup(path: string, destination: string
   throw new Error("The source cache must be outside the backup folder.");
 }
 
-async function readCache(path: string): Promise<Cache | undefined> {
+async function readCache(path: string): Promise<ReturnType<typeof decodeSourceCache> | undefined> {
   try {
     if (!(await lstat(path)).isFile()) throw new Error(`Source cache is not a regular file: ${path}`);
   } catch (error) {
@@ -46,7 +46,8 @@ export async function cachedSourceManifest(
   report: (message: string) => void,
 ): Promise<Manifest> {
   const existing = await readCache(path);
-  if (existing && (existing.serial !== identity.serial || existing.source !== identity.source)) {
+  if (existing && (existing.serial !== identity.serial ||
+      normalizeCachedSource(existing.source) !== normalizeCachedSource(identity.source))) {
     throw new Error("The source cache belongs to a different Android device or source. Choose a different cache file.");
   }
   if (existing && !refresh) {

@@ -1,5 +1,6 @@
 import { posix, resolve } from "node:path";
 import { defaultSourceCachePath } from "./source-cache";
+import { bulkLayout } from "./rsync-output";
 
 export type Options = {
   source: string;
@@ -27,8 +28,8 @@ export const usage = `Usage: adb-bulk [options] <android-source> <local-destinat
 
 Paths:
   SOURCE                        Absolute Android path, optionally prefixed with adb:
-  SOURCE/                       Copy the contents instead of the containing folder
-  DEST                          Empty copy destination, or existing folder for --verify-only or --repair
+  SOURCE/                       Use DEST directly in all modes
+  DEST                          Local path. Without a source trailing slash, use DEST/<source name>.
   -s, --source PATH             Named alias for SOURCE
   -d, --destination PATH        Named alias for DEST
 
@@ -157,8 +158,9 @@ export function parseOptions(args: string[], cacheDirectory: string): Options {
   }
   options.destination = resolve(options.destination);
   if (cachePath !== undefined) {
+    const { target } = bulkLayout(options.source, options.destination, options.contentsOnly ?? false);
     options.sourceCache = cachePath === null
-      ? defaultSourceCachePath(cacheDirectory, options.destination, options.source)
+      ? defaultSourceCachePath(cacheDirectory, target, options.source)
       : resolve(cachePath);
   }
   return options;

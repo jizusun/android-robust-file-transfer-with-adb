@@ -12,8 +12,12 @@ export function cacheDirectoryFor(platform: string, env: Record<string, string |
   return join(env.XDG_CACHE_HOME || fallback, "adb-bulk");
 }
 
+export function normalizeCachedSource(source: string): string {
+  return source.replace(/\/+$/, "") || "/";
+}
+
 export function defaultSourceCachePath(directory: string, destination: string, source: string): string {
-  const key = Bun.CryptoHasher.hash("sha256", JSON.stringify([destination, source]), "hex");
+  const key = Bun.CryptoHasher.hash("sha256", JSON.stringify([destination, normalizeCachedSource(source)]), "hex");
   return join(directory, `${key}.json`);
 }
 

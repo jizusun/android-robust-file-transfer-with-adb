@@ -59,6 +59,12 @@ test("still accepts a custom cache path and allows refreshing the default", () =
   expect(parseOptions(args).sourceCache).toBeUndefined();
 });
 
+test("equivalent parent and contents-only destinations share the default source cache", () => {
+  const parent = parseOptions(["--repair", "adb:/sdcard/Download", "backup", "--source-cache"]);
+  const exact = parseOptions(["--repair", "-s", "/sdcard/Download/", "-d", "backup/Download", "--source-cache"]);
+  expect(parent.sourceCache).toBe(exact.sourceCache);
+});
+
 test("parses verification switches and rejects incompatible modes", () => {
   const args = ["-s", "/remote", "-d", "backup"];
   expect(parseOptions([...args, "--verify", "--preflight"])).toMatchObject({ verify: true, preflight: true });

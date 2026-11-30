@@ -83,20 +83,22 @@ Check free space, copy, then compare the copied files against the source list ca
 adb-bulk -av --info=progress2 --preflight --verify adb:/sdcard/DCIM ./DCIM-backup
 ```
 
-To verify an existing backup, pass the folder that directly contains the copied files. In this example, ADB created `DCIM` inside `DCIM-backup`:
+To verify an existing backup, reuse the source and destination from the copy command:
 
 ```sh
-adb-bulk --verify-only adb:/sdcard/DCIM ./DCIM-backup/DCIM
+adb-bulk --verify-only adb:/sdcard/DCIM ./DCIM-backup
 ```
+
+Copy, dry run, verification, and repair resolve the backup folder the same way. Both `adb:/sdcard/DCIM ./DCIM-backup` and `adb:/sdcard/DCIM/ ./DCIM-backup/DCIM` use `./DCIM-backup/DCIM`. If you previously passed the exact backup folder to verification or repair, add a trailing slash to the Android source.
 
 Verification compares relative paths and sizes of regular files. `--verify-only` reports missing, extra, and differently sized files. After an update, `--verify` checks the source files and allows local extras. A size check cannot detect changes that leave the file size unchanged.
 
 The CLI lists paths before reading file metadata. As soon as the list is ready, it shows the total and remaining file counts. While reading metadata, it also shows the last scanned path. Updates appear every five seconds by default. Use `--interval-seconds` to change the interval.
 
-To continue an interrupted copy, point `--repair` at the existing folder that corresponds to the Android source:
+To continue an interrupted copy, reuse the original paths with `--repair`:
 
 ```sh
-adb-bulk --repair adb:/sdcard/DCIM ./DCIM-backup/DCIM
+adb-bulk --repair adb:/sdcard/DCIM ./DCIM-backup
 ```
 
 Repair compares paths and sizes, pulls only missing or differently sized files, and checks each staged file before placing it in the backup. Matching files and local extras are preserved. The final check rereads only the repaired files. Run repair while the source and backup are idle.
@@ -104,7 +106,7 @@ Repair compares paths and sizes, pulls only missing or differently sized files, 
 For repeated repairs against the same phone and folder, save the source list outside the backup:
 
 ```sh
-adb-bulk --repair adb:/sdcard/DCIM ./DCIM-backup/DCIM --source-cache
+adb-bulk --repair adb:/sdcard/DCIM ./DCIM-backup --source-cache
 ```
 
 The default cache lives in the app's cache directory, for example `%LOCALAPPDATA%\adb-bulk\cache` on Windows. The CLI prints the full file path. To choose a different location, pass a path outside the backup after `--source-cache`. Running the same command again reuses the saved list and checks the local files again. Add `--refresh-source-cache` after files on the phone are added, removed, or changed, or omit the cache option to scan the phone afresh.
