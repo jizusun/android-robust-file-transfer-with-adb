@@ -65,6 +65,8 @@ test.skipIf(!serial)("copies real files from an ADB device", async () => {
     expect(copy.stdout.toString()).toContain("Copy complete.");
     expect(copy.stdout.toString()).toContain("2 files");
     expect(copy.stdout.toString()).toContain("Preflight:");
+    expect(copy.stdout.toString()).toContain("Scanning Android source: 0/2 files, 2 remaining.");
+    expect(copy.stdout.toString()).not.toContain("total pending");
     expect(copy.stdout.toString()).toMatch(/Scanning Android source: 2\/2 files, 0 remaining, last scanned "/);
     expect(copy.stdout.toString()).toMatch(/Scanning local folder: 2\/2 files, 0 remaining, last scanned "/);
     expect(copy.stdout.toString()).toContain("Verified 2 files by path and size.");

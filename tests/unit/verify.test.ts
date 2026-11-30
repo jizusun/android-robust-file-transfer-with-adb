@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { compareManifests, ManifestReader, planUpdates } from "../../lib/verify";
+import { compareManifests, countFileList, ManifestReader, planUpdates } from "../../lib/verify";
 
 function parseRemoteManifest(input: string) {
   const reader = new ManifestReader();
@@ -50,4 +50,11 @@ test("uses size and modification time for updates, and ignores local extras", ()
   expect([...planUpdates(source, local)]).toEqual([["edited", 3], ["new", 2]]);
   expect([...planUpdates(source, local, true)]).toEqual([["new", 2]]);
   expect(compareManifests(source.sizes, local.sizes, true)).toEqual(['Missing: "new"']);
+});
+
+test("counts NUL-delimited paths without confusing newlines for extra files", () => {
+  const bytes = new TextEncoder();
+  expect(countFileList(bytes.encode("./a\nname\0./Camera/b\0"))).toBe(2);
+  expect(countFileList(new Uint8Array())).toBe(0);
+  expect(() => countFileList(bytes.encode("./incomplete"))).toThrow("Incomplete Android file list");
 });

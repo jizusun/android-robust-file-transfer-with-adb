@@ -1,16 +1,32 @@
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { ManifestReader } from "../lib/verify";
-import type { FileSnapshot, Manifest, ReportScanProgress } from "../lib/verify";
+import { countFileList, ManifestReader } from "../lib/verify";
+import type { FileSnapshot, Manifest, ReportScanProgress, ScanProgress } from "../lib/verify";
 import { shellQuote } from "./adb";
 
-async function readRemoteRecords(stream: ReadableStream<Uint8Array>, onProgress?: ReportScanProgress): Promise<FileSnapshot> {
+async function readRemoteRecords(
+  stream: ReadableStream<Uint8Array>,
+  onProgress?: (sample: Omit<ScanProgress, "total">) => void,
+): Promise<FileSnapshot> {
   const reader = new ManifestReader();
   for await (const chunk of stream.pipeThrough(new TextDecoderStream("utf-8", { fatal: true }))) {
     const progress = reader.push(chunk);
     if (progress) onProgress?.(progress);
   }
   return { sizes: reader.finish(), modificationTimes: reader.modificationTimes };
+}
+
+async function listRemotePaths(adb: string, directoryCommand: string): Promise<Uint8Array> {
+  const child = Bun.spawn([adb, "shell", "-T", `${directoryCommand}\nfind . -type f -print0`], {
+    stdout: "pipe", stderr: "pipe",
+  });
+  const [exitCode, output, error] = await Promise.all([
+    child.exited, new Response(child.stdout).arrayBuffer(), Bun.readableStreamToText(child.stderr),
+  ]);
+  if (exitCode !== 0 || error.trim()) {
+    throw new Error(`Could not list source files on Android${error.trim() ? `: ${error.trim()}` : "."}`);
+  }
+  return new Uint8Array(output);
 }
 
 export async function readRemoteSnapshot(adb: string, source: string, onProgress?: ReportScanProgress): Promise<FileSnapshot> {
@@ -23,10 +39,20 @@ for size in $sizes; do
   shift
 done
 [ "$#" -eq 0 ] || exit 1`;
-  const script = `cd ${shellQuote(source)} || exit 1
-find . -type f -exec sh -c ${shellQuote(batch)} sh {} +`;
-  const child = Bun.spawn([adb, "shell", "-T", script], { stdout: "pipe", stderr: "pipe" });
-  const records = readRemoteRecords(child.stdout, onProgress);
+  const directoryCommand = `cd ${shellQuote(source)} || exit 1`;
+  const paths = onProgress ? await listRemotePaths(adb, directoryCommand) : undefined;
+  const total = paths === undefined ? undefined : countFileList(paths);
+  if (total !== undefined) onProgress?.({ total, scanned: 0 });
+  if (total === 0) return { sizes: new Map(), modificationTimes: new Map() };
+  const command = paths === undefined
+    ? `find . -type f -exec sh -c ${shellQuote(batch)} sh {} +`
+    : `xargs -0 sh -c ${shellQuote(batch)} sh`;
+  const child = Bun.spawn([adb, "shell", "-T", `${directoryCommand}\n${command}`], {
+    stdin: paths ?? "ignore", stdout: "pipe", stderr: "pipe",
+  });
+  const records = readRemoteRecords(child.stdout, (progress) => {
+    if (total !== undefined) onProgress?.({ ...progress, total });
+  });
   const [exitCode, parsed, error] = await Promise.all([
     child.exited, Promise.allSettled([records]), new Response(child.stderr).text(),
   ]);
@@ -35,6 +61,9 @@ find . -type f -exec sh -c ${shellQuote(batch)} sh {} +`;
   }
   const [result] = parsed;
   if (result.status === "rejected") throw result.reason;
+  if (total !== undefined && result.value.sizes.size !== total) {
+    throw new Error(`Android returned details for ${result.value.sizes.size} of ${total} listed files. Run the scan again.`);
+  }
   return result.value;
 }
 

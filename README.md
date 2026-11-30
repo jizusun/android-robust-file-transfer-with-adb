@@ -82,7 +82,7 @@ adb-bulk --verify-only adb:/sdcard/DCIM ./DCIM-backup/DCIM
 
 Verification compares relative paths and sizes of regular files. `--verify-only` reports missing, extra, and differently sized files. After an update, `--verify` checks the source files and allows local extras. A size check cannot detect changes that leave the file size unchanged.
 
-The phone scan reports how many files it has scanned and the last relative path. The exact phone total appears when the scan finishes. The local scan counts files first and then reports how many remain. Updates appear every five seconds by default. Use `--interval-seconds` to change the interval.
+The CLI lists paths before reading file metadata. As soon as the list is ready, it shows the total and remaining file counts. While reading metadata, it also shows the last scanned path. Updates appear every five seconds by default. Use `--interval-seconds` to change the interval.
 
 To continue an interrupted copy, point `--repair` at the existing folder that corresponds to the Android source:
 

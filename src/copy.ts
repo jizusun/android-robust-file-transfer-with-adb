@@ -294,24 +294,24 @@ async function scanForVerification(
   let lastReported: ScanProgress | undefined;
   function reportProgress(finalTotal?: number) {
     if (!latest) return;
-    if (finalTotal !== undefined && latest === lastReported && latest.total !== undefined) return;
+    if (finalTotal !== undefined && latest === lastReported) return;
     const total = finalTotal ?? latest.total;
     const scanned = finalTotal ?? latest.scanned;
     const last = latest.last;
     const file = last === undefined ? "" : `, last scanned ${JSON.stringify(last)}`;
-    const count = total === undefined
-      ? `${scanned} files scanned, total pending`
-      : `${scanned}/${total} files, ${total - scanned} remaining`;
-    report(`Scanning ${label}: ${count}${file}.`);
+    report(`Scanning ${label}: ${scanned}/${total} files, ${total - scanned} remaining${file}.`);
     lastReported = latest;
   }
   const timer = setInterval(() => {
     if (latest) return reportProgress();
     const elapsed = Math.floor((performance.now() - started) / 1000);
-    report(`Still scanning ${label} (${elapsed}s elapsed).`);
+    report(`Listing files in ${label} (${elapsed}s elapsed).`);
   }, intervalSeconds * 1000);
   try {
-    const manifest = await scan((progress) => { latest = progress; });
+    const manifest = await scan((progress) => {
+      latest = progress;
+      if (progress.scanned === 0) reportProgress();
+    });
     reportProgress(manifest.size);
     const summary = label.charAt(0).toUpperCase() + label.slice(1);
     report(`${summary} scan complete: ${manifest.size} files, ${manifestBytes(manifest)} bytes.`);

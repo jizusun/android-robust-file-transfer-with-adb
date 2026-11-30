@@ -1,7 +1,16 @@
 export type Manifest = ReadonlyMap<string, number>;
 export type FileSnapshot = { sizes: Manifest; modificationTimes: ReadonlyMap<string, number> };
-export type ScanProgress = { total?: number; scanned: number; last?: string };
+export type ScanProgress = { total: number; scanned: number; last?: string };
 export type ReportScanProgress = (progress: ScanProgress) => void;
+
+export function countFileList(paths: Uint8Array): number {
+  if (paths.length && paths[paths.length - 1] !== 0) throw new Error("Incomplete Android file list.");
+  let total = 0;
+  for (const byte of paths) {
+    if (byte === 0) total++;
+  }
+  return total;
+}
 
 export function compareManifests(source: Manifest, destination: Manifest, allowExtras = false): string[] {
   const differences: string[] = [];
@@ -38,7 +47,7 @@ export class ManifestReader {
   private partial = "";
   private sizeField: string | undefined;
 
-  push(chunk: string): ScanProgress | undefined {
+  push(chunk: string): Omit<ScanProgress, "total"> | undefined {
     const fields = (this.partial + chunk).split("\0");
     this.partial = fields.pop()!;
     let last: string | undefined;
