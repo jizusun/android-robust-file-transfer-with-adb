@@ -223,6 +223,7 @@ export async function runCopy(options: Options, overrides: Partial<CopyDependenc
   const scanAndroid = () => scanForVerification("Android source", options.source, options.intervalSeconds, scanSource, report);
   let manifest: Manifest | undefined;
   if (options.repair && options.sourceCache) {
+    report(`Android source cache: ${options.sourceCache}`);
     const serial = await deps.getDeviceSerial(adb);
     manifest = await cachedSourceManifest(options.sourceCache, { serial, source: options.source },
       options.refreshSourceCache ?? false, scanAndroid, report);

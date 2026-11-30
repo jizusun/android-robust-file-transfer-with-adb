@@ -2,7 +2,7 @@ import { expect, mock, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runCopy } from "../../src/cli";
+import { parseOptions, runCopy } from "../../src/cli";
 
 async function withDestination(run: (destination: string) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), "adb-bulk-integration-"));
@@ -268,4 +268,20 @@ test("repair refuses to reuse a cache from a different Android device", () =>
       ...dependencies, getDeviceSerial: async () => "second-device",
     })).rejects.toThrow("different Android device or source");
     expect(readRemoteManifest).toHaveBeenCalledTimes(1);
+  }));
+
+test("logs the resolved default cache path before scanning the phone", () =>
+  withDestination(async (destination) => {
+    const { deps, messages } = fakeAdb();
+    await mkdir(destination);
+    const repair = parseOptions(["-s", "/remote", "-d", destination, "--repair", "--source-cache"]);
+    const line = `Android source cache: ${destination}.adb-bulk-source.json`;
+    expect(await runCopy(repair, {
+      ...deps,
+      getDeviceSerial: async () => "test-serial",
+      readRemoteManifest: async () => {
+        expect(messages[0]).toBe(line);
+        return new Map();
+      },
+    })).toBe(0);
   }));
