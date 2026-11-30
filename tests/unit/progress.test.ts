@@ -1,9 +1,18 @@
 import { expect, test } from "bun:test";
-import { calculateProgress, formatProgress, parseTotalBytes } from "../../lib/progress";
+import { calculateProgress, formatForcedSpeed, formatProgress, parseAdbProgress, parseTotalBytes } from "../../lib/progress";
 import { bulkLayout, formatFileList, formatRsyncProgress, formatRsyncSummary } from "../../lib/rsync-output";
 import { join } from "node:path";
 
 const MiB = 1024 ** 2;
+
+test("formats a live write rate with ADB's overall percent when available", () => {
+  expect(parseAdbProgress("[ 76%] /sdcard/Download/a.mp3: 14%")).toBe(76);
+  expect(parseAdbProgress("[100%] file")).toBe(100);
+  expect(parseAdbProgress("[101%] invalid")).toBeNull();
+  expect(parseAdbProgress("2 files pulled, 0 skipped")).toBeNull();
+  expect(formatForcedSpeed(50 * MiB, 10 * MiB, 2, 76)).toBe("76% | 20.00 MiB/s (approx.)");
+  expect(formatForcedSpeed(50 * MiB, 10 * MiB, 2, null)).toBe("20.00 MiB/s (approx.)");
+});
 
 test("uses the source trailing slash to select the destination layout", () => {
   expect(bulkLayout("/sdcard/Download/", "backup", true)).toEqual({ remote: "/sdcard/Download/.", target: "backup", prefix: "" });

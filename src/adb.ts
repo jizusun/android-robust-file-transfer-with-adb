@@ -35,9 +35,13 @@ function nativePull(adb: string, source: string, destination: string): Promise<n
   }).exited;
 }
 
-export async function runNativeAdbPull(adb: string, source: string, destination: string): Promise<number> {
+export async function runNativeAdbPull(adb: string, source: string, destination: string, intervalSeconds: number): Promise<number> {
   if (process.platform !== "win32") return nativePull(adb, source, destination);
-  if (!source.endsWith("/.")) return nativePull(adb, source, win32.toNamespacedPath(destination));
+  const progress = await import("./forced-progress").catch(() => undefined);
+  const pull = (remote: string, local: string) => progress
+    ? progress.pullWithWindowsSpeed([adb, "pull", "-a", remote, local], intervalSeconds)
+    : nativePull(adb, remote, local);
+  if (!source.endsWith("/.")) return pull(source, win32.toNamespacedPath(destination));
 
   // ADB appends a literal dot for a contents-only pull, which Win32 extended paths reject.
   // A directory junction lets ADB use the Android folder's name while writing to the exact target.
@@ -46,7 +50,7 @@ export async function runNativeAdbPull(adb: string, source: string, destination:
   try {
     safeParts(name, true);
   } catch {
-    return nativePull(adb, source, destination);
+    return pull(source, destination);
   }
   const aliasRoot = await mkdtemp(join(tmpdir(), "adb-bulk-"));
   try {
@@ -54,10 +58,10 @@ export async function runNativeAdbPull(adb: string, source: string, destination:
     try {
       await symlink(destination, alias, "junction");
     } catch {
-      return await nativePull(adb, source, destination);
+      return await pull(source, destination);
     }
     try {
-      return await nativePull(adb, namedSource, win32.toNamespacedPath(aliasRoot));
+      return await pull(namedSource, win32.toNamespacedPath(aliasRoot));
     } finally {
       await unlink(alias);
     }

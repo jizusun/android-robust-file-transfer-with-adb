@@ -84,7 +84,7 @@ export async function runCopy(options: Options): Promise<number> {
   if (options.forceBulk) {
     await mkdir(options.destination, { recursive: true });
     report(`Forced bulk copy: ${options.source} to ${layout.target}.`);
-    return runNativeAdbPull(adb, layout.remote, options.destination);
+    return runNativeAdbPull(adb, layout.remote, options.destination, options.intervalSeconds);
   }
   const bulk = !options.verifyOnly && !options.repair;
   const existingDirectory = bulk ? await inspectDestination(options.destination, false) : undefined;

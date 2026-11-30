@@ -40,7 +40,7 @@ Replace `--help` with `-av adb:/sdcard/DCIM ./DCIM-backup` to start the copy.
     --adb PATH             ADB executable or command on PATH
     --interval-seconds N   Progress update interval (default: 5)
 -n, --dry-run              Preview a bulk copy without writing files
-    --force-bulk           Overwrite with one pull and native ADB progress
+    --force-bulk           Overwrite with one pull, without scanning or repair
     --preflight            Check estimated space before copying
     --verify               Compare file paths and sizes after copying
     --verify-only          Check an existing folder without copying
@@ -65,7 +65,7 @@ Use `--force-bulk` to overwrite matching files regardless of their metadata:
 adb-bulk --force-bulk adb:/sdcard/DCIM ./DCIM-backup
 ```
 
-Forced mode runs one `adb pull` and lets ADB show its own progress. It skips the CLI's scans and repair logic. On Windows it uses extended-length paths for long filenames. A contents-only copy uses a temporary directory junction where supported.
+Forced mode runs one `adb pull` and skips the CLI's scans and repair logic. On Windows it estimates live speed from ADB's process write counters and shows the overall ADB percentage when available. Use `--interval-seconds` to adjust the update interval. Outside Windows, ADB shows its native progress. On Windows forced mode also uses extended-length paths for long filenames. A contents-only copy uses a temporary directory junction where supported.
 
 ## Preview a bulk copy
 

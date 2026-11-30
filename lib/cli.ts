@@ -44,7 +44,7 @@ Options:
       --interval-seconds N      Progress update interval (default: 5)
       --preflight               Check source size and free disk space before copying
   -n, --dry-run                 Preview a bulk copy without creating folders or copying files
-      --force-bulk              Overwrite with one ADB pull, using ADB's progress and no repair
+      --force-bulk              Overwrite with one ADB pull, without scanning or repair
       --verify                  Compare file paths and sizes after copying
       --verify-only             Compare an existing folder without copying
       --repair                  Copy missing or wrong-size files into an existing folder

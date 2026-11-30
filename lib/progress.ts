@@ -28,6 +28,18 @@ export function calculateProgress(
   };
 }
 
+export function parseAdbProgress(line: string): number | null {
+  const match = /^\[\s*(\d{1,3})%\]/.exec(line);
+  const percent = Number(match?.[1]);
+  return percent >= 0 && percent <= 100 ? percent : null;
+}
+
+export function formatForcedSpeed(bytes: number, previousBytes: number, seconds: number, percent: number | null): string {
+  const { megabytesPerSecond } = calculateProgress(bytes, null, previousBytes, seconds);
+  const progress = percent === null ? "" : `${percent}% | `;
+  return `${progress}${megabytesPerSecond.toFixed(2)} MiB/s (approx.)`;
+}
+
 export function formatProgress(progress: Progress): string {
   const gb = (progress.bytes / (1024 ** 3)).toFixed(2);
   const percent = progress.percent === null ? "" : `${progress.percent.toFixed(1)}% | `;
