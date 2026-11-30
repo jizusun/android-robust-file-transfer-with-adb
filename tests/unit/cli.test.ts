@@ -42,3 +42,20 @@ test("resolves ADB through PATH and reports when it is missing", () => {
   expect(resolveAdb(undefined, "", (name) => name === "adb" ? "tools/adb" : undefined)).toBe("tools/adb");
   expect(() => resolveAdb(undefined, "", () => undefined)).toThrow("ADB not found");
 });
+
+test("defaults the source cache to a file beside the selected backup", () => {
+  expect(parseOptions(["--repair", "--source-cache", "-s", "/sdcard/DCIM", "-d", "backups/DCIM"]).sourceCache)
+    .toBe(resolve("backups/DCIM.adb-bulk-source.json"));
+  expect(parseOptions(["--repair", "-s", "/sdcard/DCIM", "-d", "backups/DCIM", "--source-cache"]).sourceCache)
+    .toBe(resolve("backups/DCIM.adb-bulk-source.json"));
+});
+
+test("still accepts a custom cache path and allows refreshing the default", () => {
+  const args = ["--repair", "-s", "/sdcard/DCIM", "-d", "backups/DCIM"];
+  expect(parseOptions([...args, "--source-cache", "custom.json"]).sourceCache).toBe(resolve("custom.json"));
+  expect(parseOptions([...args, "--source-cache", "--refresh-source-cache"])).toMatchObject({
+    sourceCache: resolve("backups/DCIM.adb-bulk-source.json"),
+    refreshSourceCache: true,
+  });
+  expect(parseOptions(args).sourceCache).toBeUndefined();
+});

@@ -37,7 +37,7 @@ Replace `--help` with `--source /sdcard/DCIM --destination ./DCIM-backup` to sta
     --verify               Compare file paths and sizes after copying
     --verify-only          Check an existing folder without copying
     --repair               Copy missing or wrong-size files into an existing folder
-    --source-cache PATH    Save or reuse the Android file list with repair
+    --source-cache [PATH]  Save or reuse the Android file list with repair
     --refresh-source-cache
                            Rescan Android and refresh the saved list
 -h, --help                 Show help
@@ -80,10 +80,10 @@ Repair compares paths and sizes, pulls only missing or differently sized files, 
 For repeated repairs against the same phone and folder, save the source list outside the backup:
 
 ```sh
-adb-bulk -s /sdcard/DCIM -d ./DCIM-backup/DCIM --repair --source-cache ./dcim-source.json
+adb-bulk -s /sdcard/DCIM -d ./DCIM-backup/DCIM --repair --source-cache
 ```
 
-Running the same command again reuses the saved list and checks the local files again. Add `--refresh-source-cache` after files on the phone are added, removed, or changed, or omit the cache option to scan the phone afresh.
+This saves the list beside the backup as `./DCIM-backup/DCIM.adb-bulk-source.json`. Pass a path after `--source-cache` to choose a different file. Running the same command again reuses the saved list and checks the local files again. Add `--refresh-source-cache` after files on the phone are added, removed, or changed, or omit the cache option to scan the phone afresh.
 
 ## Development
 

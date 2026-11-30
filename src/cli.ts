@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { existsSync } from "node:fs";
 import { mkdir, readdir, stat, statfs } from "node:fs/promises";
-import { join, posix, resolve } from "node:path";
+import { basename, dirname, join, posix, resolve } from "node:path";
 import { calculateProgress, formatProgress, parseTotalBytes } from "./progress";
 import { compareManifests, readLocalFileSizes, readLocalManifest, readRemoteManifest, shellQuote } from "./verify";
 import type { Manifest, ReportScanProgress, ScanProgress } from "./verify";
@@ -56,12 +56,14 @@ Options:
       --verify                  Compare file paths and sizes after copying
       --verify-only             Compare an existing folder without copying
       --repair                  Copy missing or wrong-size files into an existing folder
-      --source-cache PATH       Save or reuse the Android file list with --repair
+      --source-cache [PATH]     Save or reuse the Android file list with --repair
+                                Default: <backup-folder>.adb-bulk-source.json beside the backup
       --refresh-source-cache    Rescan Android and refresh the saved list
   -h, --help                    Show this help`;
 
 export function parseOptions(args: string[]): Options {
   const options: Options = { source: "", destination: "", intervalSeconds: 5 };
+  let cachePath: string | null | undefined;
   for (let i = 0; i < args.length; i++) {
     const key = args[i];
     if (key === "-h" || key === "--help") return { ...options, help: true };
@@ -71,6 +73,11 @@ export function parseOptions(args: string[]): Options {
     }
     if (key === "--refresh-source-cache") {
       options.refreshSourceCache = true;
+      continue;
+    }
+    if (key === "--source-cache") {
+      const next = args[i + 1];
+      cachePath = next && !next.startsWith("-") ? args[++i] : null;
       continue;
     }
     if (key === "--preflight" || key === "--verify" || key === "--verify-only") {
@@ -84,7 +91,6 @@ export function parseOptions(args: string[]): Options {
     if (key === "-s" || key === "--source") options.source = value;
     else if (key === "-d" || key === "--destination") options.destination = value;
     else if (key === "--adb") options.adbPath = value;
-    else if (key === "--source-cache") options.sourceCache = resolve(value);
     else if (key === "--interval-seconds") {
       options.intervalSeconds = Number(value);
       if (!Number.isFinite(options.intervalSeconds) || options.intervalSeconds < 1) {
@@ -100,11 +106,16 @@ export function parseOptions(args: string[]): Options {
   if (options.repair && (options.verifyOnly || options.verify || options.preflight)) {
     throw new Error("--repair cannot be combined with --verify-only, --verify, or --preflight");
   }
-  if (options.sourceCache && !options.repair) throw new Error("--source-cache requires --repair");
-  if (options.refreshSourceCache && !options.sourceCache) {
+  if (cachePath !== undefined && !options.repair) throw new Error("--source-cache requires --repair");
+  if (options.refreshSourceCache && cachePath === undefined) {
     throw new Error("--refresh-source-cache requires --source-cache");
   }
   options.destination = resolve(options.destination);
+  if (cachePath !== undefined) {
+    options.sourceCache = cachePath === null
+      ? join(dirname(options.destination), `${basename(options.destination)}.adb-bulk-source.json`)
+      : resolve(cachePath);
+  }
   return options;
 }
 
