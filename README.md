@@ -63,7 +63,7 @@ adb-bulk -s /sdcard/DCIM -d ./DCIM-backup/DCIM --verify-only
 
 Verification compares relative paths and sizes of regular files. It reports missing, extra, and differently sized files and returns exit code 1 if they differ. This check cannot detect changes that leave the file size unchanged.
 
-The CLI logs the source and destination scans, each scan's file count and total bytes, and when the comparison starts. While a scan is running, it reports elapsed time every five seconds by default. Use `--interval-seconds` to change the interval.
+The CLI first counts files, then reports how many it has scanned, how many remain, and the last relative path it scanned. It prints updates every five seconds by default. Use `--interval-seconds` to change the interval.
 
 ## Development
 

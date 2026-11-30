@@ -50,6 +50,8 @@ test.skipIf(!serial)("copies real files from an ADB device", async () => {
     expect(copy.stdout.toString()).toContain("Copy complete.");
     expect(copy.stdout.toString()).toContain("2 files");
     expect(copy.stdout.toString()).toContain("Preflight:");
+    expect(copy.stdout.toString()).toMatch(/Scanning Android source: 2\/2 files, 0 remaining, last scanned "/);
+    expect(copy.stdout.toString()).toMatch(/Scanning local folder: 2\/2 files, 0 remaining, last scanned "/);
     expect(copy.stdout.toString()).toContain("Verified 2 files by path and size.");
     const copied = join(destination, posix.basename(remote));
     expect(await readFile(join(copied, "nested", "payload.bin"))).toEqual(contents);

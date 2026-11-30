@@ -4,7 +4,7 @@ import { mkdir, readdir, stat, statfs } from "node:fs/promises";
 import { join, posix, resolve } from "node:path";
 import { calculateProgress, formatProgress, parseTotalBytes } from "./progress";
 import { compareManifests, readLocalManifest, readRemoteManifest, shellQuote } from "./verify";
-import type { Manifest } from "./verify";
+import type { Manifest, ReportScanProgress, ScanProgress } from "./verify";
 
 export type Options = {
   source: string;
@@ -175,7 +175,7 @@ export async function runCopy(options: Options, overrides: Partial<CopyDependenc
   if (!options.verifyOnly) await deps.ensureEmptyDestination(options.destination);
   if (!(await deps.isDeviceReady(adb))) throw new Error("No authorized Android device is ready.");
   const report = deps.onMessage;
-  const scanSource = () => deps.readRemoteManifest(adb, options.source);
+  const scanSource = (progress?: ReportScanProgress) => deps.readRemoteManifest(adb, options.source, progress);
   const manifest = options.verify || options.verifyOnly
     ? await scanForVerification("Android source", options.source, options.intervalSeconds, scanSource, report)
     : options.preflight ? await scanSource() : undefined;
@@ -248,17 +248,28 @@ async function scanForVerification(
   label: string,
   folder: string,
   intervalSeconds: number,
-  scan: () => Promise<Manifest>,
+  scan: (onProgress: ReportScanProgress) => Promise<Manifest>,
   report: (message: string) => void,
 ): Promise<Manifest> {
   report(`Scanning ${label} ${JSON.stringify(folder)} by path and size.`);
   const started = performance.now();
+  let latest: ScanProgress | undefined;
+  let lastReported: ScanProgress | undefined;
+  function reportProgress() {
+    if (!latest) return;
+    const { total, scanned, last } = latest;
+    const file = last === undefined ? "" : `, last scanned ${JSON.stringify(last)}`;
+    report(`Scanning ${label}: ${scanned}/${total} files, ${total - scanned} remaining${file}.`);
+    lastReported = latest;
+  }
   const timer = setInterval(() => {
+    if (latest) return reportProgress();
     const elapsed = Math.floor((performance.now() - started) / 1000);
-    report(`Still scanning ${label} (${elapsed}s elapsed).`);
+    report(`Counting files in ${label} (${elapsed}s elapsed).`);
   }, intervalSeconds * 1000);
   try {
-    const manifest = await scan();
+    const manifest = await scan((progress) => { latest = progress; });
+    if (latest !== lastReported) reportProgress();
     const summary = label.charAt(0).toUpperCase() + label.slice(1);
     report(`${summary} scan complete: ${manifest.size} files, ${manifestBytes(manifest)} bytes.`);
     return manifest;
@@ -273,7 +284,7 @@ async function verifyDestination(
   intervalSeconds: number,
   report: (message: string) => void,
 ): Promise<number> {
-  const destination = await scanForVerification("local folder", folder, intervalSeconds, () => readLocalManifest(folder), report);
+  const destination = await scanForVerification("local folder", folder, intervalSeconds, (progress) => readLocalManifest(folder, progress), report);
   report("Comparing source and destination file lists.");
   const differences = compareManifests(source, destination);
   for (const difference of differences) report(difference);

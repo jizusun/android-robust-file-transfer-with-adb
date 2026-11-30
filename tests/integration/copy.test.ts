@@ -122,6 +122,7 @@ test("logs verification phases and both scan totals", () =>
       'Scanning Android source "/remote" by path and size.',
       "Android source scan complete: 1 files, 3 bytes.",
       `Scanning local folder ${JSON.stringify(destination)} by path and size.`,
+      'Scanning local folder: 1/1 files, 0 remaining, last scanned "sample.bin".',
       "Local folder scan complete: 1 files, 3 bytes.",
       "Comparing source and destination file lists.",
       "Verified 1 files by path and size.",
@@ -136,16 +137,19 @@ test("reports that verification is active during a slow scan", () =>
     const messages: string[] = [];
     const result = runCopy({ ...options(destination), intervalSeconds: 0.01, verifyOnly: true }, {
       ...deps,
-      readRemoteManifest: () => promise,
+      readRemoteManifest: (_adb, _source, onProgress) => {
+        onProgress?.({ total: 3, scanned: 1, last: "Camera/photo.jpg" });
+        return promise;
+      },
       onMessage: (message) => {
         messages.push(message);
-        if (message.startsWith("Still scanning Android source")) resolve(new Map());
+        if (message.includes("1/3 files, 2 remaining")) resolve(new Map());
       },
     });
     const fallback = setTimeout(() => resolve(new Map()), 100);
     try {
       expect(await result).toBe(0);
-      expect(messages).toContainEqual(expect.stringMatching(/^Still scanning Android source/));
+      expect(messages).toContain('Scanning Android source: 1/3 files, 2 remaining, last scanned "Camera/photo.jpg".');
     } finally {
       clearTimeout(fallback);
     }
