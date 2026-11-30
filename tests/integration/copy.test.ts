@@ -78,3 +78,30 @@ test("returns the ADB exit code and reports a failed transfer", () =>
     expect(messages).toContain("transport disconnected");
     expect(messages).not.toContain("Copy complete.");
   }));
+
+test("preflight stops a copy when the source exceeds available space", () =>
+  withDestination(async (destination) => {
+    const { deps, messages } = fakeAdb();
+    await expect(runCopy({ ...options(destination), preflight: true }, {
+      ...deps,
+      readRemoteManifest: async () => new Map([["sample.bin", 1024]]),
+      availableBytes: async () => 512,
+    })).rejects.toThrow("Not enough free space");
+    expect(messages[0]).toContain("512 bytes available");
+    expect(deps.startPull).not.toHaveBeenCalled();
+  }));
+
+test("verify-only reports differences and leaves the destination untouched", () =>
+  withDestination(async (destination) => {
+    const { deps, messages } = fakeAdb();
+    await mkdir(destination);
+    const path = join(destination, "sample.bin");
+    await writeFile(path, "existing");
+    expect(await runCopy({ ...options(destination), verifyOnly: true }, {
+      ...deps,
+      readRemoteManifest: async () => new Map([["sample.bin", 1]]),
+    })).toBe(1);
+    expect(messages).toContain('Size mismatch: "sample.bin" (expected 1 bytes, found 8)');
+    expect(deps.startPull).not.toHaveBeenCalled();
+    expect(await readFile(path, "utf8")).toBe("existing");
+  }));

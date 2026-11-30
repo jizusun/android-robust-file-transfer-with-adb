@@ -1,8 +1,9 @@
 #!/usr/bin/env bun
 import { existsSync } from "node:fs";
-import { mkdir, readdir, stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { mkdir, readdir, stat, statfs } from "node:fs/promises";
+import { join, posix, resolve } from "node:path";
 import { calculateProgress, formatProgress, parseTotalBytes } from "./progress";
+import { compareManifests, readLocalManifest, readRemoteManifest, shellQuote } from "./verify";
 
 export type Options = {
   source: string;
@@ -10,6 +11,9 @@ export type Options = {
   intervalSeconds: number;
   adbPath?: string;
   help?: boolean;
+  preflight?: boolean;
+  verify?: boolean;
+  verifyOnly?: boolean;
 };
 
 type DirectoryStats = { bytes: number; files: number };
@@ -21,6 +25,8 @@ export type CopyDependencies = {
   ensureEmptyDestination: (path: string) => Promise<void>;
   isDeviceReady: (adb: string) => Promise<boolean>;
   getTotalBytes: (adb: string, source: string) => Promise<number | null>;
+  readRemoteManifest: typeof readRemoteManifest;
+  availableBytes: (destination: string) => Promise<number>;
   startPull: (adb: string, source: string, destination: string) => TransferHandle;
   directoryStats: (path: string) => Promise<DirectoryStats>;
   waitForPullOrInterval: (done: Promise<TransferResult>, milliseconds: number) => Promise<boolean>;
@@ -33,11 +39,14 @@ export const usage = `Usage: adb-bulk --source <android-path> --destination <loc
 
 Required:
   -s, --source PATH             Android folder to copy
-  -d, --destination PATH        Local destination; it must be empty
+  -d, --destination PATH        Empty copy destination, or existing folder for --verify-only
 
 Options:
       --adb PATH                ADB executable or command on PATH (default: adb on PATH or ADB_PATH)
       --interval-seconds N      Progress update interval (default: 5)
+      --preflight               Check source size and free disk space before copying
+      --verify                  Compare file paths and sizes after copying
+      --verify-only             Compare an existing folder without copying
   -h, --help                    Show this help`;
 
 export function parseOptions(args: string[]): Options {
@@ -45,6 +54,12 @@ export function parseOptions(args: string[]): Options {
   for (let i = 0; i < args.length; i++) {
     const key = args[i];
     if (key === "-h" || key === "--help") return { ...options, help: true };
+    if (key === "--preflight" || key === "--verify" || key === "--verify-only") {
+      if (key === "--preflight") options.preflight = true;
+      else if (key === "--verify") options.verify = true;
+      else options.verifyOnly = true;
+      continue;
+    }
     const value = args[++i];
     if (!value || value.startsWith("--")) throw new Error(`Missing value for ${key}`);
     if (key === "-s" || key === "--source") options.source = value;
@@ -59,6 +74,9 @@ export function parseOptions(args: string[]): Options {
   }
   if (!options.source) throw new Error("--source is required");
   if (!options.destination) throw new Error("--destination is required");
+  if (options.verifyOnly && (options.verify || options.preflight)) {
+    throw new Error("--verify-only cannot be combined with --verify or --preflight");
+  }
   options.destination = resolve(options.destination);
   return options;
 }
@@ -134,8 +152,13 @@ const defaultDependencies: CopyDependencies = {
     return result.exitCode === 0 && new TextDecoder().decode(result.stdout).trim() === "device";
   },
   getTotalBytes: async (adb, source) => {
-    const result = Bun.spawnSync({ cmd: [adb, "shell", "du", "-sk", source], stdout: "pipe", stderr: "ignore" });
+    const result = Bun.spawnSync({ cmd: [adb, "shell", `du -sk ${shellQuote(source)}`], stdout: "pipe", stderr: "ignore" });
     return result.exitCode === 0 ? parseTotalBytes(new TextDecoder().decode(result.stdout)) : null;
+  },
+  readRemoteManifest,
+  availableBytes: async (destination) => {
+    const { bavail, bsize } = await statfs(destination);
+    return bavail * bsize;
   },
   startPull: startAdbPull,
   directoryStats: scanDirectory,
@@ -148,9 +171,24 @@ const defaultDependencies: CopyDependencies = {
 export async function runCopy(options: Options, overrides: Partial<CopyDependencies> = {}): Promise<number> {
   const deps = { ...defaultDependencies, ...overrides };
   const adb = deps.findAdb(options.adbPath);
-  await deps.ensureEmptyDestination(options.destination);
+  if (!options.verifyOnly) await deps.ensureEmptyDestination(options.destination);
   if (!(await deps.isDeviceReady(adb))) throw new Error("No authorized Android device is ready.");
-  const totalBytes = await deps.getTotalBytes(adb, options.source);
+  const manifest = options.preflight || options.verify || options.verifyOnly
+    ? await deps.readRemoteManifest(adb, options.source)
+    : undefined;
+  if (options.verifyOnly && manifest) return verifyDestination(manifest, options.destination, deps.onMessage);
+  let totalBytes: number | null;
+  if (manifest) {
+    totalBytes = 0;
+    for (const bytes of manifest.values()) totalBytes += bytes;
+    if (options.preflight) {
+      const free = await deps.availableBytes(options.destination);
+      deps.onMessage(`Preflight: ${manifest.size} files, ${totalBytes} bytes to copy, ${free} bytes available.`);
+      if (free < totalBytes) throw new Error("Not enough free space to copy the source files.");
+    }
+  } else {
+    totalBytes = await deps.getTotalBytes(adb, options.source);
+  }
   const transfer = deps.startPull(adb, options.source, options.destination);
   let interrupted = false;
   const stop = () => { interrupted = true; transfer.stop(); };
@@ -185,11 +223,30 @@ export async function runCopy(options: Options, overrides: Partial<CopyDependenc
       return result.exitCode || 1;
     }
     if (interrupted) return 130;
+    if (options.verify && manifest) {
+      const copiedFolder = join(options.destination, posix.basename(options.source));
+      if (await verifyDestination(manifest, copiedFolder, deps.onMessage)) return 1;
+    }
     deps.onMessage("Copy complete.");
     return 0;
   } finally {
     process.off("SIGINT", stop);
   }
+}
+
+async function verifyDestination(
+  source: Awaited<ReturnType<typeof readRemoteManifest>>,
+  folder: string,
+  report: (message: string) => void,
+): Promise<number> {
+  const differences = compareManifests(source, await readLocalManifest(folder));
+  for (const difference of differences) report(difference);
+  if (differences.length) {
+    report(`Verification failed: ${differences.length} differences.`);
+    return 1;
+  }
+  report(`Verified ${source.size} files by path and size.`);
+  return 0;
 }
 
 async function main(): Promise<number> {

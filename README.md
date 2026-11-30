@@ -33,6 +33,9 @@ Replace `--help` with `--source /sdcard/DCIM --destination ./DCIM-backup` to sta
 -d, --destination PATH     Empty local destination folder
     --adb PATH             ADB executable or command on PATH
     --interval-seconds N   Progress update interval (default: 5)
+    --preflight            Check estimated space before copying
+    --verify               Compare file paths and sizes after copying
+    --verify-only          Check an existing folder without copying
 -h, --help                 Show help
 ```
 
@@ -43,6 +46,22 @@ mise exec -- bun run src/cli.ts --source /sdcard/Pictures --destination ./Pictur
 ```
 
 This uses plain `adb pull`; it does not resume partial files or skip files on rerun. Speed and progress are estimates based on files appearing locally.
+
+## Fast verification
+
+Check free space, copy, then compare the copied files against the source list captured before the transfer:
+
+```sh
+adb-bulk -s /sdcard/DCIM -d ./DCIM-backup --preflight --verify
+```
+
+To verify an existing backup, pass the folder that directly contains the copied files. In this example, ADB created `DCIM` inside `DCIM-backup`:
+
+```sh
+adb-bulk -s /sdcard/DCIM -d ./DCIM-backup/DCIM --verify-only
+```
+
+Verification compares relative paths and sizes of regular files. It reports missing, extra, and differently sized files and returns exit code 1 if they differ. This check cannot detect changes that leave the file size unchanged.
 
 ## Development
 

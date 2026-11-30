@@ -39,19 +39,24 @@ test.skipIf(!serial)("copies real files from an ADB device", async () => {
     runAdb("push", fixture, `${remote}/nested/payload.bin`);
     runAdb("push", note, `${remote}/notes.txt`);
 
-    const copy = Bun.spawnSync([
-      process.execPath, cli, "--adb", adb, "--source", remote,
-      "--destination", destination,
+    const runCli = (folder: string, ...flags: string[]) => Bun.spawnSync([
+      process.execPath, cli, "--adb", adb, "--source", remote, "--destination", folder, ...flags,
     ], {
       env: { ...process.env, ANDROID_SERIAL: serial },
       stdout: "pipe", stderr: "pipe", timeout: 30_000,
     });
+    const copy = runCli(destination, "--preflight", "--verify");
     expect(copy.exitCode, copy.stderr.toString() + copy.stdout.toString()).toBe(0);
     expect(copy.stdout.toString()).toContain("Copy complete.");
     expect(copy.stdout.toString()).toContain("2 files");
+    expect(copy.stdout.toString()).toContain("Preflight:");
+    expect(copy.stdout.toString()).toContain("Verified 2 files by path and size.");
     const copied = join(destination, posix.basename(remote));
     expect(await readFile(join(copied, "nested", "payload.bin"))).toEqual(contents);
     expect(await readFile(join(copied, "notes.txt"), "utf8")).toBe(text);
+    const verify = runCli(copied, "--verify-only");
+    expect(verify.exitCode, verify.stderr.toString()).toBe(0);
+    expect(verify.stdout.toString()).toContain("Verified 2 files by path and size.");
   } finally {
     try {
       if (seeded) runAdb("shell", "rm", "-r", remote);
