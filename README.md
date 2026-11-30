@@ -16,6 +16,16 @@ mise exec -- bun run src/cli.ts --source /sdcard/DCIM --destination ./DCIM-backu
 
 The source and destination are required. Relative destination paths resolve from the current working directory. The destination must be empty.
 
+## Run with bunx
+
+To try the current PR from any directory with Bun and ADB installed, run:
+
+```sh
+bunx --package "github:jizusun/android-robust-file-transfer-with-adb#feature/adb-bulk-copy" adb-bulk --help
+```
+
+Replace `--help` with `--source /sdcard/DCIM --destination ./DCIM-backup` to start the copy.
+
 ## CLI options
 
 ```text

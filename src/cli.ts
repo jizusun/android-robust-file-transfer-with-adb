@@ -1,3 +1,4 @@
+#!/usr/bin/env bun
 import { existsSync } from "node:fs";
 import { mkdir, readdir, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -28,7 +29,7 @@ export type CopyDependencies = {
   onProgress: (message: string) => void;
 };
 
-export const usage = `Usage: bun run src/cli.ts --source <android-path> --destination <local-path> [options]
+export const usage = `Usage: adb-bulk --source <android-path> --destination <local-path> [options]
 
 Required:
   -s, --source PATH             Android folder to copy
