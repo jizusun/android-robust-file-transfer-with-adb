@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,6 +45,16 @@ test.skipIf(!serial)("copies real files from an ADB device", async () => {
       env: { ...process.env, ANDROID_SERIAL: serial },
       stdout: "pipe", stderr: "pipe", timeout: 30_000,
     });
+    const previewParent = join(local, "preview only");
+    const previewTarget = join(previewParent, "backup");
+    const dryRun = runCli(previewTarget, "--dry-run", "--preflight", "--verify");
+    const preview = dryRun.stdout.toString();
+    expect(dryRun.exitCode, dryRun.stderr.toString() + preview).toBe(0);
+    expect(preview).toContain(`Dry run: 2 files, ${contents.length + Buffer.byteLength(text)} bytes to copy.`);
+    expect(preview).toContain(join(previewTarget, posix.basename(remote)));
+    expect(preview).toContain("Preflight:");
+    expect(preview).toContain("Verification would compare file paths and sizes after the copy.");
+    await expect(lstat(previewParent)).rejects.toMatchObject({ code: "ENOENT" });
     const copy = runCli(destination, "--preflight", "--verify");
     expect(copy.exitCode, copy.stderr.toString() + copy.stdout.toString()).toBe(0);
     expect(copy.stdout.toString()).toContain("Copy complete.");

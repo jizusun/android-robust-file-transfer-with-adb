@@ -1,5 +1,5 @@
 import { mkdir, readdir, stat, statfs } from "node:fs/promises";
-import { join, posix } from "node:path";
+import { dirname, join, posix } from "node:path";
 import type { Options } from "../lib/cli";
 import { calculateProgress, formatProgress } from "../lib/progress";
 import { filesNeedingRepair } from "../lib/repair";
@@ -13,14 +13,30 @@ import { readLocalFileSizes, readLocalManifest, readRemoteManifest } from "./ver
 
 type DirectoryStats = { bytes: number; files: number };
 
-export async function assertEmptyDestination(destination: string): Promise<void> {
+async function inspectDestination(destination: string): Promise<string> {
   try {
     const entries = await readdir(destination);
     if (entries.length) throw new Error(`Destination must be empty: ${destination}`);
+    return destination;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    await mkdir(destination, { recursive: true });
   }
+
+  let folder = destination;
+  while (dirname(folder) !== folder) {
+    folder = dirname(folder);
+    try {
+      if (!(await stat(folder)).isDirectory()) throw new Error(`Destination parent is not a directory: ${folder}`);
+      return folder;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  throw new Error(`Could not find a destination drive for ${destination}`);
+}
+
+export async function assertEmptyDestination(destination: string): Promise<void> {
+  if (await inspectDestination(destination) !== destination) await mkdir(destination, { recursive: true });
 }
 
 async function scanDirectory(root: string): Promise<DirectoryStats> {
@@ -52,11 +68,23 @@ function waitForPullOrInterval(done: Promise<TransferResult>, milliseconds: numb
 
 export async function runCopy(options: Options): Promise<number> {
   const adb = resolveAdb(options.adbPath);
-  if (!options.verifyOnly && !options.repair) await assertEmptyDestination(options.destination);
+  const previewDirectory = options.dryRun ? await inspectDestination(options.destination) : undefined;
+  if (!options.dryRun && !options.verifyOnly && !options.repair) await assertEmptyDestination(options.destination);
   if (!(await isDeviceReady(adb))) throw new Error("No authorized Android device is ready.");
   const report = console.log;
   const scanSource = (progress?: ReportScanProgress) => readRemoteManifest(adb, options.source, progress);
   const scanAndroid = () => scanForVerification("Android source", options.source, options.intervalSeconds, scanSource, report);
+  if (previewDirectory !== undefined) {
+    const target = join(options.destination, posix.basename(options.source));
+    report(`Dry run: ${options.source} would be copied to ${target}.`);
+    const source = await scanAndroid();
+    const bytes = manifestBytes(source);
+    report(`Dry run: ${source.size} files, ${bytes} bytes to copy.`);
+    if (options.preflight) await checkFreeSpace(previewDirectory, source.size, bytes);
+    if (options.verify) report("Verification would compare file paths and sizes after the copy.");
+    report("Dry run complete. No files were copied or directories created.");
+    return 0;
+  }
   let manifest: Manifest | undefined;
   if (options.repair && options.sourceCache) {
     await assertCacheOutsideBackup(options.sourceCache, options.destination);
@@ -104,12 +132,7 @@ export async function runCopy(options: Options): Promise<number> {
   let totalBytes: number | null;
   if (manifest) {
     totalBytes = manifestBytes(manifest);
-    if (options.preflight) {
-      const { bavail, bsize } = await statfs(options.destination);
-      const free = bavail * bsize;
-      report(`Preflight: ${manifest.size} files, ${totalBytes} bytes to copy, ${free} bytes available.`);
-      if (free < totalBytes) throw new Error("Not enough free space to copy the source files.");
-    }
+    if (options.preflight) await checkFreeSpace(options.destination, manifest.size, totalBytes);
   } else {
     totalBytes = await getTotalBytes(adb, options.source);
   }
@@ -165,6 +188,13 @@ function manifestBytes(manifest: Manifest): number {
   let total = 0;
   for (const size of manifest.values()) total += size;
   return total;
+}
+
+async function checkFreeSpace(folder: string, files: number, bytes: number): Promise<void> {
+  const { bavail, bsize } = await statfs(folder);
+  const free = bavail * bsize;
+  console.log(`Preflight: ${files} files, ${bytes} bytes to copy, ${free} bytes available.`);
+  if (free < bytes) throw new Error("Not enough free space to copy the source files.");
 }
 
 async function scanForVerification(

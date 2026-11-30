@@ -74,3 +74,16 @@ test("documents the public repair and verification flags", () => {
   expect(usage).toContain("--repair");
   expect(usage).toContain("--verify-only");
 });
+
+test("accepts dry run with preflight and verification for a bulk copy", () => {
+  const args = ["-s", "/remote", "-d", "backup", "--dry-run", "--preflight", "--verify"];
+  expect(parseOptions(args)).toMatchObject({ dryRun: true, preflight: true, verify: true });
+  expect(usage).toContain("--dry-run");
+});
+
+test("rejects dry run for repair or verify-only", () => {
+  const args = ["-s", "/remote", "-d", "backup", "--dry-run"];
+  for (const mode of ["--repair", "--verify-only"]) {
+    expect(() => parseOptions([...args, mode])).toThrow("--dry-run is for bulk copy");
+  }
+});

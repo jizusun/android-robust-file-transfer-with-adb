@@ -33,6 +33,7 @@ Replace `--help` with `--source /sdcard/DCIM --destination ./DCIM-backup` to sta
 -d, --destination PATH     Empty local destination folder
     --adb PATH             ADB executable or command on PATH
     --interval-seconds N   Progress update interval (default: 5)
+    --dry-run              Preview a bulk copy without writing files
     --preflight            Check estimated space before copying
     --verify               Compare file paths and sizes after copying
     --verify-only          Check an existing folder without copying
@@ -50,6 +51,14 @@ mise exec -- bun run src/cli.ts --source /sdcard/Pictures --destination ./Pictur
 ```
 
 A normal bulk copy uses plain `adb pull` and requires an empty destination. Speed and progress are estimates based on files appearing locally.
+
+## Preview a bulk copy
+
+```sh
+adb-bulk -s /sdcard/DCIM -d ./DCIM-backup --dry-run
+```
+
+Dry run checks the destination and lists the Android source to report the planned output folder, file count, and total bytes. It creates no folders and starts no pull. Add `--preflight` to check free space, or `--verify` to show where verification would happen in the real copy.
 
 ## Fast verification
 

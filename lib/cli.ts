@@ -8,6 +8,7 @@ export type Options = {
   adbPath?: string;
   help?: boolean;
   preflight?: boolean;
+  dryRun?: boolean;
   verify?: boolean;
   verifyOnly?: boolean;
   repair?: boolean;
@@ -25,6 +26,7 @@ Options:
       --adb PATH                ADB executable or command on PATH (default: adb on PATH or ADB_PATH)
       --interval-seconds N      Progress update interval (default: 5)
       --preflight               Check source size and free disk space before copying
+      --dry-run                 Preview a bulk copy without creating folders or copying files
       --verify                  Compare file paths and sizes after copying
       --verify-only             Compare an existing folder without copying
       --repair                  Copy missing or wrong-size files into an existing folder
@@ -39,6 +41,10 @@ export function parseOptions(args: string[], cacheDirectory: string): Options {
   for (let i = 0; i < args.length; i++) {
     const key = args[i];
     if (key === "-h" || key === "--help") return { ...options, help: true };
+    if (key === "--dry-run") {
+      options.dryRun = true;
+      continue;
+    }
     if (key === "--repair") {
       options.repair = true;
       continue;
@@ -72,6 +78,9 @@ export function parseOptions(args: string[], cacheDirectory: string): Options {
   }
   if (!options.source) throw new Error("--source is required");
   if (!options.destination) throw new Error("--destination is required");
+  if (options.dryRun && (options.repair || options.verifyOnly)) {
+    throw new Error("--dry-run is for bulk copy and cannot be combined with --repair or --verify-only");
+  }
   if (options.verifyOnly && (options.verify || options.preflight)) {
     throw new Error("--verify-only cannot be combined with --verify or --preflight");
   }
