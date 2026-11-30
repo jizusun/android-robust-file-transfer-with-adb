@@ -1,6 +1,6 @@
 # ADB bulk copy CLI
 
-A Bun CLI for bulk Android file copies over USB with `adb pull`. It reports approximate size, speed, file count, and elapsed time every five seconds.
+A Bun CLI for bulk Android file copies over ADB, with rsync-style arguments and output.
 
 ## Setup
 
@@ -11,10 +11,10 @@ From the project directory, install the pinned Bun version and run a copy:
 ```sh
 mise trust .mise.toml
 mise install
-mise exec -- bun run src/cli.ts --source /sdcard/DCIM --destination ./DCIM-backup
+mise exec -- bun run src/cli.ts -av --info=progress2 adb:/sdcard/DCIM ./DCIM-backup
 ```
 
-The source and destination are required. Relative destination paths resolve from the current working directory. The destination must be empty. ADB creates the source folder inside it, such as `./DCIM-backup/DCIM` in the example above.
+The destination must be empty or new. In this example the copy lands in `./DCIM-backup/DCIM`. Use `adb:/sdcard/DCIM/` with a trailing slash to put the contents directly in `./DCIM-backup`. The `adb:` prefix is optional. When `adb devices` lists more than one device, set `ANDROID_SERIAL` to the serial you want to use.
 
 ## Run with bunx
 
@@ -24,16 +24,21 @@ To try the current PR from any directory with Bun and ADB installed, run:
 bunx --package "github:jizusun/android-robust-file-transfer-with-adb#feature/adb-bulk-copy" adb-bulk --help
 ```
 
-Replace `--help` with `--source /sdcard/DCIM --destination ./DCIM-backup` to start the copy.
+Replace `--help` with `-av adb:/sdcard/DCIM ./DCIM-backup` to start the copy.
 
 ## CLI options
 
 ```text
--s, --source PATH          Android folder to copy
--d, --destination PATH     Empty local destination folder
+-a, --archive             Copy recursively and preserve timestamps and modes where ADB supports them
+-r, --recursive           Copy directories recursively (the default)
+-v, --verbose             List planned file paths
+    --info=progress2      Show whole-copy progress (alias: --progress)
+    --stats               Show file count and byte totals
+-s, --source PATH          Named alternative to a positional source
+-d, --destination PATH     Named alternative to a positional destination
     --adb PATH             ADB executable or command on PATH
     --interval-seconds N   Progress update interval (default: 5)
-    --dry-run              Preview a bulk copy without writing files
+-n, --dry-run              Preview a bulk copy without writing files
     --preflight            Check estimated space before copying
     --verify               Compare file paths and sizes after copying
     --verify-only          Check an existing folder without copying
@@ -47,15 +52,15 @@ Replace `--help` with `--source /sdcard/DCIM --destination ./DCIM-backup` to sta
 For example, to copy a different Android folder:
 
 ```sh
-mise exec -- bun run src/cli.ts --source /sdcard/Pictures --destination ./Pictures-backup
+mise exec -- bun run src/cli.ts -av adb:/sdcard/Pictures ./Pictures-backup
 ```
 
-A normal bulk copy uses plain `adb pull` and requires an empty destination. Speed and progress are estimates based on files appearing locally.
+A normal bulk copy uses one `adb pull`. The CLI supports the rsync-style options above and uses ADB for transport. Use `--repair` for an existing backup. Speed and progress are estimates based on files appearing locally.
 
 ## Preview a bulk copy
 
 ```sh
-adb-bulk -s /sdcard/DCIM -d ./DCIM-backup --dry-run
+adb-bulk -avn --stats adb:/sdcard/DCIM ./DCIM-backup
 ```
 
 Dry run checks the destination and lists the Android source to report the planned output folder, file count, and total bytes. It creates no folders and starts no pull. Add `--preflight` to check free space, or `--verify` to show where verification would happen in the real copy.
@@ -65,13 +70,13 @@ Dry run checks the destination and lists the Android source to report the planne
 Check free space, copy, then compare the copied files against the source list captured before the transfer:
 
 ```sh
-adb-bulk -s /sdcard/DCIM -d ./DCIM-backup --preflight --verify
+adb-bulk -av --info=progress2 --preflight --verify adb:/sdcard/DCIM ./DCIM-backup
 ```
 
 To verify an existing backup, pass the folder that directly contains the copied files. In this example, ADB created `DCIM` inside `DCIM-backup`:
 
 ```sh
-adb-bulk -s /sdcard/DCIM -d ./DCIM-backup/DCIM --verify-only
+adb-bulk --verify-only adb:/sdcard/DCIM ./DCIM-backup/DCIM
 ```
 
 Verification compares relative paths and sizes of regular files. It reports missing, extra, and differently sized files and returns exit code 1 if they differ. This check cannot detect changes that leave the file size unchanged.
@@ -81,7 +86,7 @@ The phone scan reports how many files it has scanned and the last relative path.
 To continue an interrupted copy, point `--repair` at the existing folder that corresponds to the Android source:
 
 ```sh
-adb-bulk -s /sdcard/DCIM -d ./DCIM-backup/DCIM --repair
+adb-bulk --repair adb:/sdcard/DCIM ./DCIM-backup/DCIM
 ```
 
 Repair compares paths and sizes, pulls only missing or differently sized files, and checks each staged file before placing it in the backup. Matching files and local extras are preserved. The final check rereads only the repaired files. Run repair while the source and backup are idle.
@@ -89,7 +94,7 @@ Repair compares paths and sizes, pulls only missing or differently sized files, 
 For repeated repairs against the same phone and folder, save the source list outside the backup:
 
 ```sh
-adb-bulk -s /sdcard/DCIM -d ./DCIM-backup/DCIM --repair --source-cache
+adb-bulk --repair adb:/sdcard/DCIM ./DCIM-backup/DCIM --source-cache
 ```
 
 The default cache lives in the app's cache directory, for example `%LOCALAPPDATA%\adb-bulk\cache` on Windows. The CLI prints the full file path. To choose a different location, pass a path outside the backup after `--source-cache`. Running the same command again reuses the saved list and checks the local files again. Add `--refresh-source-cache` after files on the phone are added, removed, or changed, or omit the cache option to scan the phone afresh.

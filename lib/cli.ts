@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { posix, resolve } from "node:path";
 import { defaultSourceCachePath } from "./source-cache";
 
 export type Options = {
@@ -14,19 +14,33 @@ export type Options = {
   repair?: boolean;
   sourceCache?: string;
   refreshSourceCache?: boolean;
+  rsyncStyle?: boolean;
+  contentsOnly?: boolean;
+  verbose?: boolean;
+  progress?: boolean;
+  stats?: boolean;
 };
 
-export const usage = `Usage: adb-bulk --source <android-path> --destination <local-path> [options]
+export const usage = `Usage: adb-bulk [options] <android-source> <local-destination>
 
-Required:
-  -s, --source PATH             Android folder to copy
-  -d, --destination PATH        Empty copy destination, or existing folder for --verify-only or --repair
+Paths:
+  SOURCE                        Absolute Android path, optionally prefixed with adb:
+  SOURCE/                       Copy the contents instead of the containing folder
+  DEST                          Empty copy destination, or existing folder for --verify-only or --repair
+  -s, --source PATH             Named alias for SOURCE
+  -d, --destination PATH        Named alias for DEST
 
 Options:
+  -a, --archive                 Recursive ADB copy with timestamps and modes where supported
+  -r, --recursive               Copy directories recursively (the default)
+  -v, --verbose                 List planned file paths
+      --progress, --info=progress2
+                                Show progress for the whole copy
+      --stats                   Show file count and byte totals
       --adb PATH                ADB executable or command on PATH (default: adb on PATH or ADB_PATH)
       --interval-seconds N      Progress update interval (default: 5)
       --preflight               Check source size and free disk space before copying
-      --dry-run                 Preview a bulk copy without creating folders or copying files
+  -n, --dry-run                 Preview a bulk copy without creating folders or copying files
       --verify                  Compare file paths and sizes after copying
       --verify-only             Compare an existing folder without copying
       --repair                  Copy missing or wrong-size files into an existing folder
@@ -38,9 +52,34 @@ Options:
 export function parseOptions(args: string[], cacheDirectory: string): Options {
   const options: Options = { source: "", destination: "", intervalSeconds: 5 };
   let cachePath: string | null | undefined;
+  const paths: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const key = args[i];
+    if (key === "--") {
+      paths.push(...args.slice(i + 1));
+      break;
+    }
+    if (key === "-" || !key.startsWith("-")) {
+      paths.push(key);
+      continue;
+    }
     if (key === "-h" || key === "--help") return { ...options, help: true };
+    if (key.startsWith("-") && !key.startsWith("--") && key !== "-s" && key !== "-d") {
+      for (const flag of key.slice(1)) {
+        if (flag === "v") options.verbose = true;
+        else if (flag === "n") options.dryRun = true;
+        else if (flag !== "a" && flag !== "r") throw new Error(`Unknown option: -${flag}`);
+      }
+      options.rsyncStyle = true;
+      continue;
+    }
+    if (["--archive", "--recursive", "--verbose", "--progress", "--info=progress2", "--stats"].includes(key)) {
+      options.rsyncStyle = true;
+      if (key === "--verbose") options.verbose = true;
+      if (key === "--progress" || key === "--info=progress2") options.progress = true;
+      if (key === "--stats") options.stats = true;
+      continue;
+    }
     if (key === "--dry-run") {
       options.dryRun = true;
       continue;
@@ -76,8 +115,17 @@ export function parseOptions(args: string[], cacheDirectory: string): Options {
       }
     } else throw new Error(`Unknown option: ${key}`);
   }
+  if (paths.length) {
+    if (options.source || options.destination) throw new Error("Use either SOURCE DEST or --source and --destination.");
+    if (paths.length !== 2) throw new Error("Expected SOURCE and DEST.");
+    options.source = paths[0].replace(/^adb:/, "");
+    if (!posix.isAbsolute(options.source)) throw new Error("Android source must be an absolute path.");
+    options.destination = paths[1];
+    options.rsyncStyle = true;
+  }
   if (!options.source) throw new Error("--source is required");
   if (!options.destination) throw new Error("--destination is required");
+  if (options.source.endsWith("/")) options.contentsOnly = true;
   if (options.dryRun && (options.repair || options.verifyOnly)) {
     throw new Error("--dry-run is for bulk copy and cannot be combined with --repair or --verify-only");
   }

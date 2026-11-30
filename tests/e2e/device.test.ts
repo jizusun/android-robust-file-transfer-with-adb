@@ -39,21 +39,26 @@ test.skipIf(!serial)("copies real files from an ADB device", async () => {
     runAdb("push", fixture, `${remote}/nested/payload.bin`);
     runAdb("push", note, `${remote}/nested/notes.txt`);
 
-    const runCli = (folder: string, ...flags: string[]) => Bun.spawnSync([
-      process.execPath, cli, "--adb", adb, "--source", remote, "--destination", folder, ...flags,
+    const runArgs = (...args: string[]) => Bun.spawnSync([
+      process.execPath, cli, "--adb", adb, ...args,
     ], {
       env: { ...process.env, ANDROID_SERIAL: serial },
       stdout: "pipe", stderr: "pipe", timeout: 30_000,
     });
+    const runCli = (folder: string, ...flags: string[]) =>
+      runArgs("--source", remote, "--destination", folder, ...flags);
     const previewParent = join(local, "preview only");
     const previewTarget = join(previewParent, "backup");
-    const dryRun = runCli(previewTarget, "--dry-run", "--preflight", "--verify");
+    const dryRun = runArgs("-avn", `adb:${remote}`, previewTarget, "--preflight", "--verify", "--stats");
     const preview = dryRun.stdout.toString();
     expect(dryRun.exitCode, dryRun.stderr.toString() + preview).toBe(0);
     expect(preview).toContain(`Dry run: 2 files, ${contents.length + Buffer.byteLength(text)} bytes to copy.`);
     expect(preview).toContain(join(previewTarget, posix.basename(remote)));
     expect(preview).toContain("Preflight:");
     expect(preview).toContain("Verification would compare file paths and sizes after the copy.");
+    expect(preview).toContain(`${posix.basename(remote)}/nested/notes.txt`);
+    expect(preview).toContain("Number of regular files to transfer: 2");
+    expect(preview).toContain("(DRY RUN)");
     await expect(lstat(previewParent)).rejects.toMatchObject({ code: "ENOENT" });
     const copy = runCli(destination, "--preflight", "--verify");
     expect(copy.exitCode, copy.stderr.toString() + copy.stdout.toString()).toBe(0);
@@ -63,6 +68,14 @@ test.skipIf(!serial)("copies real files from an ADB device", async () => {
     expect(copy.stdout.toString()).toMatch(/Scanning Android source: 2\/2 files, 0 remaining, last scanned "/);
     expect(copy.stdout.toString()).toMatch(/Scanning local folder: 2\/2 files, 0 remaining, last scanned "/);
     expect(copy.stdout.toString()).toContain("Verified 2 files by path and size.");
+    const contentsTarget = join(local, "contents only");
+    const contentsCopy = runArgs("-av", `adb:${remote}/`, contentsTarget, "--verify", "--info=progress2", "--stats");
+    const contentsLog = contentsCopy.stdout.toString();
+    expect(contentsCopy.exitCode, contentsCopy.stderr.toString() + contentsLog).toBe(0);
+    expect(contentsLog).toContain("receiving file list ... done");
+    expect(contentsLog).toContain("Number of regular files transferred: 2");
+    expect(contentsLog).toMatch(/100%.*MiB\/s/);
+    expect(await readFile(join(contentsTarget, "nested", "payload.bin"))).toEqual(contents);
     const copied = join(destination, posix.basename(remote));
     expect(await readFile(join(copied, "nested", "payload.bin"))).toEqual(contents);
     const payloadPath = join(copied, "nested", "payload.bin");

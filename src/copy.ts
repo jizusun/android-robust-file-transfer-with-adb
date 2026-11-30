@@ -1,8 +1,9 @@
 import { mkdir, readdir, stat, statfs } from "node:fs/promises";
-import { dirname, join, posix } from "node:path";
+import { dirname, join } from "node:path";
 import type { Options } from "../lib/cli";
 import { calculateProgress, formatProgress } from "../lib/progress";
 import { filesNeedingRepair } from "../lib/repair";
+import { bulkLayout, formatFileList, formatRsyncProgress, formatRsyncSummary } from "../lib/rsync-output";
 import { compareManifests } from "../lib/verify";
 import type { Manifest, ReportScanProgress, ScanProgress } from "../lib/verify";
 import { getDeviceSerial, getTotalBytes, isDeviceReady, resolveAdb, startAdbPull } from "./adb";
@@ -72,16 +73,18 @@ export async function runCopy(options: Options): Promise<number> {
   if (!options.dryRun && !options.verifyOnly && !options.repair) await assertEmptyDestination(options.destination);
   if (!(await isDeviceReady(adb))) throw new Error("No authorized Android device is ready.");
   const report = console.log;
+  const layout = bulkLayout(options.source, options.destination, options.contentsOnly ?? false);
   const scanSource = (progress?: ReportScanProgress) => readRemoteManifest(adb, options.source, progress);
   const scanAndroid = () => scanForVerification("Android source", options.source, options.intervalSeconds, scanSource, report);
   if (previewDirectory !== undefined) {
-    const target = join(options.destination, posix.basename(options.source));
-    report(`Dry run: ${options.source} would be copied to ${target}.`);
+    report(`Dry run: ${options.source} would be copied to ${layout.target}.`);
     const source = await scanAndroid();
     const bytes = manifestBytes(source);
+    if (options.verbose) reportFileList(source, layout.prefix);
     report(`Dry run: ${source.size} files, ${bytes} bytes to copy.`);
     if (options.preflight) await checkFreeSpace(previewDirectory, source.size, bytes);
     if (options.verify) report("Verification would compare file paths and sizes after the copy.");
+    if (options.rsyncStyle) for (const line of formatRsyncSummary(bytes, source.size, options.stats ?? false, true)) report(line);
     report("Dry run complete. No files were copied or directories created.");
     return 0;
   }
@@ -99,7 +102,7 @@ export async function runCopy(options: Options): Promise<number> {
     if (options.verify) report("Verification 1/3: Record Android file paths and sizes before copying.");
     if (options.repair) report("Repair 1/4: Scan Android for file paths and sizes.");
     manifest = await scanAndroid();
-  } else if (options.preflight) {
+  } else if (options.preflight || options.verbose) {
     manifest = await scanSource();
   }
   if (options.verifyOnly && manifest) {
@@ -136,8 +139,9 @@ export async function runCopy(options: Options): Promise<number> {
   } else {
     totalBytes = await getTotalBytes(adb, options.source);
   }
+  if (options.verbose && manifest) reportFileList(manifest, layout.prefix);
   if (options.verify) report("Verification 2/3: Run one bulk ADB pull.");
-  const transfer = startAdbPull(adb, options.source, options.destination);
+  const transfer = startAdbPull(adb, layout.remote, options.destination);
   let interrupted = false;
   const stop = () => { interrupted = true; transfer.stop(); };
   process.once("SIGINT", stop);
@@ -145,25 +149,30 @@ export async function runCopy(options: Options): Promise<number> {
   const started = performance.now();
   let previousBytes = 0;
   let previousSampleAt = started;
-  report(`Copying ${options.source} to ${options.destination}`);
-  report("Progress and speed are approximate. Ctrl+C stops the pull; rerunning recopies files.");
+  if (!options.rsyncStyle) {
+    report(`Copying ${options.source} to ${options.destination}`);
+    report("Progress and speed are approximate. Ctrl+C stops the pull; rerunning recopies files.");
+  }
+  function reportProgress(stats: DirectoryStats, now: number) {
+    if (options.rsyncStyle && !options.progress) return;
+    const progress = calculateProgress(stats.bytes, totalBytes, previousBytes, (now - previousSampleAt) / 1000);
+    const sample = { ...progress, files: stats.files, elapsedSeconds: (now - started) / 1000 };
+    report(options.rsyncStyle ? formatRsyncProgress(sample) : formatProgress(sample));
+  }
   try {
-    while (true) {
+    while (!options.rsyncStyle || options.progress) {
       const done = await waitForPullOrInterval(transfer.done, options.intervalSeconds * 1000);
       if (done) break;
       const stats = await scanDirectory(options.destination);
       const now = performance.now();
-      const progress = calculateProgress(stats.bytes, totalBytes, previousBytes, (now - previousSampleAt) / 1000);
-      report(formatProgress({ ...progress, files: stats.files, elapsedSeconds: (now - started) / 1000 }));
+      reportProgress(stats, now);
       previousBytes = stats.bytes;
       previousSampleAt = now;
     }
 
     const result = await transfer.done;
     const stats = await scanDirectory(options.destination);
-    const now = performance.now();
-    const progress = calculateProgress(stats.bytes, totalBytes, previousBytes, (now - previousSampleAt) / 1000);
-    report(formatProgress({ ...progress, files: stats.files, elapsedSeconds: (now - started) / 1000 }));
+    reportProgress(stats, performance.now());
     if (result.exitCode !== 0) {
       const details = `${result.stderr}\n${result.stdout}`.trim().split(/\r?\n/).slice(-8).join("\n");
       if (details) report(details);
@@ -174,14 +183,20 @@ export async function runCopy(options: Options): Promise<number> {
     if (interrupted) return 130;
     if (options.verify && manifest) {
       report("Verification 3/3: Compare the copied file paths and sizes with the pre-copy list.");
-      const copiedFolder = join(options.destination, posix.basename(options.source));
-      if (await verifyDestination(manifest, copiedFolder, options.intervalSeconds, report)) return 1;
+      if (await verifyDestination(manifest, layout.target, options.intervalSeconds, report)) return 1;
     }
-    report("Copy complete.");
+    if (options.rsyncStyle) {
+      for (const line of formatRsyncSummary(stats.bytes, stats.files, options.stats ?? false, false)) report(line);
+    } else report("Copy complete.");
     return 0;
   } finally {
     process.off("SIGINT", stop);
   }
+}
+
+function reportFileList(manifest: Manifest, prefix: string): void {
+  console.log("receiving file list ... done");
+  for (const path of formatFileList(manifest, prefix)) console.log(path);
 }
 
 function manifestBytes(manifest: Manifest): number {

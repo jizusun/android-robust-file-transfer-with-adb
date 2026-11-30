@@ -87,3 +87,22 @@ test("rejects dry run for repair or verify-only", () => {
     expect(() => parseOptions([...args, mode])).toThrow("--dry-run is for bulk copy");
   }
 });
+
+test("accepts rsync-style paths, short flags, and options after the paths", () => {
+  expect(parseOptions(["-avn", "adb:/sdcard/Download/", "backup", "--info=progress2", "--stats"]))
+    .toMatchObject({
+      source: "/sdcard/Download/", destination: resolve("backup"),
+      rsyncStyle: true, contentsOnly: true, verbose: true, dryRun: true, progress: true, stats: true,
+    });
+  expect(parseOptions(["-r", "--", "/sdcard/Download", "-backup"]))
+    .toMatchObject({ source: "/sdcard/Download", destination: resolve("-backup"), rsyncStyle: true });
+  expect(parseOptions(["-a", "--verbose", "--progress", "-s", "/remote", "-d", "backup"]))
+    .toMatchObject({ rsyncStyle: true, verbose: true, progress: true });
+});
+
+test("rejects unsupported rsync flags and ambiguous positional arguments", () => {
+  expect(() => parseOptions(["-az", "/remote", "backup"])).toThrow("Unknown option: -z");
+  expect(() => parseOptions(["/remote"])).toThrow("Expected SOURCE and DEST");
+  expect(() => parseOptions(["-s", "/remote", "/other", "backup"])).toThrow("Use either SOURCE DEST or");
+  expect(() => parseOptions(["host:/remote", "backup"])).toThrow("Android source must be an absolute path");
+});
