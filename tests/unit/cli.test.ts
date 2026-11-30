@@ -1,6 +1,7 @@
-import { expect, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import { dirname, resolve } from "node:path";
-import { parseOptions, resolveAdb } from "../../src/cli";
+import { main, parseOptions } from "../../lib/cli";
+import { resolveAdb } from "../../lib/adb";
 
 test("parses long flags and applies the default interval", () => {
   expect(parseOptions(["--source", "/sdcard/Pictures", "--destination", "backup"])).toEqual({
@@ -60,4 +61,28 @@ test("still accepts a custom cache path and allows refreshing the default", () =
     refreshSourceCache: true,
   });
   expect(parseOptions(args).sourceCache).toBeUndefined();
+});
+
+test("parses verification switches and rejects incompatible modes", () => {
+  const args = ["-s", "/remote", "-d", "backup"];
+  expect(parseOptions([...args, "--verify", "--preflight"])).toMatchObject({ verify: true, preflight: true });
+  expect(parseOptions([...args, "--verify-only"]).verifyOnly).toBe(true);
+  expect(() => parseOptions([...args, "--verify-only", "--verify"])).toThrow("--verify-only cannot be combined");
+  expect(() => parseOptions([...args, "--repair", "--preflight"])).toThrow("--repair cannot be combined");
+  expect(() => parseOptions([...args, "--source-cache"])).toThrow("--source-cache requires --repair");
+  expect(() => parseOptions([...args, "--repair", "--refresh-source-cache"])).toThrow("--refresh-source-cache requires");
+});
+
+test("prints help and dispatches transfer options", async () => {
+  const output = spyOn(console, "log").mockImplementation(() => {});
+  try {
+    const execute = mock(async () => 7);
+    expect(await main(["--help"], execute)).toBe(0);
+    expect(output).toHaveBeenCalledWith(expect.stringContaining("Usage: adb-bulk"));
+    expect(execute).not.toHaveBeenCalled();
+    expect(await main(["-s", "/remote", "-d", "backup", "--verify"], execute)).toBe(7);
+    expect(execute).toHaveBeenCalledWith(expect.objectContaining({ source: "/remote", verify: true }));
+  } finally {
+    output.mockRestore();
+  }
 });

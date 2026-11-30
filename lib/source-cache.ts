@@ -7,13 +7,12 @@ import type { Manifest } from "./verify";
 type SourceIdentity = { serial: string; source: string };
 type Cache = SourceIdentity & { format: "adb-bulk-source-v1"; files: [string, number][] };
 
-export function sourceCacheDirectory(): string {
-  const home = homedir();
-  if (process.platform === "win32") {
-    return join(process.env.LOCALAPPDATA || join(home, "AppData", "Local"), "adb-bulk", "cache");
+export function sourceCacheDirectory(platform = process.platform, env = Bun.env, home = homedir()): string {
+  if (platform === "win32") {
+    return join(env.LOCALAPPDATA || join(home, "AppData", "Local"), "adb-bulk", "cache");
   }
-  const fallback = process.platform === "darwin" ? join(home, "Library", "Caches") : join(home, ".cache");
-  return join(process.env.XDG_CACHE_HOME || fallback, "adb-bulk");
+  const fallback = platform === "darwin" ? join(home, "Library", "Caches") : join(home, ".cache");
+  return join(env.XDG_CACHE_HOME || fallback, "adb-bulk");
 }
 
 export function defaultSourceCachePath(directory: string, destination: string, source: string): string {

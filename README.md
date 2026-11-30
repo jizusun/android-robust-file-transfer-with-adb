@@ -87,6 +87,8 @@ The default cache lives in the app's cache directory, for example `%LOCALAPPDATA
 
 ## Development
 
+`src/cli.ts` launches the CLI. Argument parsing, ADB subprocesses, and the copy and verification workflows live in `lib/`.
+
 The test suite follows a pyramid:
 
 - `tests/unit/` covers argument parsing, ADB lookup, and progress calculations without a device.
@@ -98,5 +100,7 @@ Run the unit and integration tests with:
 ```sh
 mise exec -- bun test
 ```
+
+Run `mise exec -- bun run test:coverage` to measure the library. The coverage run requires 100% line and function coverage. The device test exercises the launcher in a separate process.
 
 To run the device test, use `adb devices` to find an authorized phone or emulator, then set `ADB_E2E_SERIAL` to its serial and run `mise exec -- bun test tests/e2e`. The test copies two temporary files from the selected device, checks their contents, and exercises repair after simulating a partial backup. It cleans up afterward. Without a serial, Bun skips the device test.

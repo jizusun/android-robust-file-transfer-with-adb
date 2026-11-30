@@ -1,5 +1,6 @@
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { shellQuote } from "./adb";
 
 export type Manifest = ReadonlyMap<string, number>;
 export type ScanProgress = { total?: number; scanned: number; last?: string };
@@ -66,10 +67,6 @@ async function readRemoteRecords(stream: ReadableStream<Uint8Array>, onProgress?
   }
   if (sizeField !== undefined) throw new Error("Incomplete Android file list.");
   return files;
-}
-
-export function shellQuote(value: string): string {
-  return "'" + value.replaceAll("'", "'\\''") + "'";
 }
 
 export async function readRemoteManifest(adb: string, source: string, onProgress?: ReportScanProgress): Promise<Manifest> {

@@ -1,8 +1,10 @@
-import { expect, mock, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { parseOptions, runCopy } from "../../src/cli";
+import { parseOptions } from "../../lib/cli";
+import { runCopy } from "../../lib/copy";
 
 async function withDestination(run: (destination: string) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), "adb-bulk-integration-"));
@@ -258,7 +260,7 @@ test("reports scan progress before the Android total is known", () =>
 
 test("reads multiple local file sizes concurrently", () =>
   withDestination(async (destination) => {
-    const { readLocalManifest } = await import("../../src/verify");
+    const { readLocalManifest } = await import("../../lib/verify");
     await mkdir(destination);
     await writeFile(join(destination, "a"), "aa");
     await writeFile(join(destination, "b"), "bbb");
@@ -346,4 +348,114 @@ test("rejects a cache inside the backup before scanning or creating a directory"
     })).rejects.toThrow("outside the backup");
     expect(readRemoteManifest).not.toHaveBeenCalled();
     expect(await readdir(destination)).toEqual([]);
+  }));
+
+test("runs preflight against the real local filesystem and reports output", () =>
+  withDestination(async (destination) => {
+    const output = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const { deps } = fakeAdb();
+      expect(await runCopy({ ...options(destination), preflight: true }, {
+        findAdb: deps.findAdb,
+        isDeviceReady: deps.isDeviceReady,
+        startPull: deps.startPull,
+        readRemoteManifest: async () => new Map([["sample.bin", 1024]]),
+      })).toBe(0);
+      expect(output).toHaveBeenCalledWith(expect.stringMatching(/Preflight: 1 files, 1024 bytes to copy, \d+ bytes available/));
+      expect(output).toHaveBeenCalledWith(expect.stringContaining("100.0%"));
+    } finally {
+      output.mockRestore();
+    }
+  }));
+
+test("reports mid-transfer progress and stops the child on SIGINT", () =>
+  withDestination(async (destination) => {
+    const { deps, progress } = fakeAdb();
+    const stop = mock(() => {});
+    let waits = 0;
+    expect(await runCopy(options(destination), {
+      ...deps,
+      startPull: () => ({
+        done: writeFile(join(destination, "sample.bin"), Buffer.alloc(1024))
+          .then(() => ({ exitCode: 0, stdout: "", stderr: "" })),
+        stop,
+      }),
+      waitForPullOrInterval: async (done) => {
+        await done;
+        if (waits++ === 0) return false;
+        process.emit("SIGINT", "SIGINT");
+        return true;
+      },
+    })).toBe(130);
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(progress).toHaveLength(2);
+    expect(progress[0]).toContain("50.0%");
+  }));
+
+test("reports an unexpected child-process rejection", () =>
+  withDestination(async (destination) => {
+    const { deps } = fakeAdb();
+    await expect(runCopy(options(destination), {
+      ...deps,
+      startPull: () => ({ done: Promise.reject(new Error("could not read child output")), stop: () => {} }),
+    })).rejects.toThrow("could not read child output");
+  }));
+
+test("uses the real timer to report progress before a slow transfer finishes", () =>
+  withDestination(async (destination) => {
+    const { deps, progress } = fakeAdb();
+    const pending = Promise.withResolvers<{ exitCode: number; stdout: string; stderr: string }>();
+    await mkdir(destination);
+    const fallback = setTimeout(() => pending.resolve({ exitCode: 7, stdout: "", stderr: "" }), 200);
+    try {
+      expect(await runCopy({ ...options(destination), intervalSeconds: 0.01 }, {
+        ...deps,
+        startPull: () => ({ done: pending.promise, stop: () => {} }),
+        onProgress: (line) => {
+          progress.push(line);
+          pending.resolve({ exitCode: 0, stdout: "", stderr: "" });
+        },
+      })).toBe(0);
+      expect(progress).toHaveLength(2);
+    } finally {
+      clearTimeout(fallback);
+    }
+  }));
+
+test("reports that it is still waiting for the first Android scan record", () =>
+  withDestination(async (destination) => {
+    const { deps } = fakeAdb();
+    await mkdir(destination);
+    const scan = Promise.withResolvers<Map<string, number>>();
+    const fallback = setTimeout(() => scan.resolve(new Map()), 200);
+    const messages: string[] = [];
+    try {
+      expect(await runCopy({ ...options(destination), intervalSeconds: 0.01, verifyOnly: true }, {
+        ...deps,
+        readRemoteManifest: () => scan.promise,
+        onMessage: (message) => {
+          messages.push(message);
+          if (message.startsWith("Still scanning Android source")) scan.resolve(new Map());
+        },
+      })).toBe(0);
+      expect(messages).toContainEqual(expect.stringMatching(/^Still scanning Android source/));
+    } finally {
+      clearTimeout(fallback);
+    }
+  }));
+
+test("reports when a repaired file changes before the final size check", () =>
+  withDestination(async (destination) => {
+    const { deps, messages } = fakeAdb();
+    await mkdir(destination);
+    expect(await runCopy({ ...options(destination), repair: true }, {
+      ...deps,
+      readRemoteManifest: async () => new Map([["sample.bin", 3]]),
+      pullRepairBatch: async (_adb, _files, stage) => writeFile(join(stage, "sample.bin"), "abc"),
+      onMessage: (message) => {
+        messages.push(message);
+        if (message.startsWith("Rechecking")) writeFileSync(join(destination, "sample.bin"), "changed");
+      },
+    })).toBe(1);
+    expect(messages).toContain('Still missing or wrong size: "sample.bin"');
   }));

@@ -6,12 +6,10 @@ export function filesNeedingRepair(source: Manifest, destination: Manifest): str
   return [...source.keys()].filter((path) => source.get(path) !== destination.get(path));
 }
 
-const isWindows = process.platform === "win32";
-
-function safeParts(path: string): string[] {
+function safeParts(path: string, windowsPaths: boolean): string[] {
   const parts = path.split("/");
   for (const part of parts) {
-    const invalidWindowsName = isWindows && (
+    const invalidWindowsName = windowsPaths && (
       /[<>:"|?*\x00-\x1f]|[. ]$/.test(part) ||
       /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part)
     );
@@ -32,20 +30,20 @@ async function entryAt(path: string) {
 }
 
 function assertExactName(entries: string[], name: string, path: string) {
-  if (isWindows && entries.some((entry) => entry !== name && entry.toLowerCase() === name.toLowerCase())) {
+  if (entries.some((entry) => entry !== name && entry.toLowerCase() === name.toLowerCase())) {
     throw new Error(`Unsafe destination path (case conflict): ${JSON.stringify(path)}`);
   }
 }
 
-async function ensureParent(root: string, parts: string[]): Promise<string> {
+async function ensureParent(root: string, parts: string[], windowsPaths: boolean): Promise<string> {
   let parent = root;
   for (const part of parts) {
     const path = join(parent, part);
-    const entries = isWindows ? await readdir(parent) : [];
+    const entries = windowsPaths ? await readdir(parent) : [];
     assertExactName(entries, part, path);
     const entry = await entryAt(path);
     if (!entry) await mkdir(path);
-    else if (!entry.isDirectory() || (isWindows && !entries.includes(part))) {
+    else if (!entry.isDirectory() || (windowsPaths && !entries.includes(part))) {
       throw new Error(`Unsafe destination directory: ${path}`);
     }
     parent = path;
@@ -67,15 +65,16 @@ export async function repairFiles(
   paths: string[],
   pull: typeof pullRepairBatch,
   report: (message: string) => void,
+  windowsPaths = process.platform === "win32",
 ): Promise<void> {
   if (!sourceRoot.startsWith("/")) throw new Error("Repair requires an absolute Android source path.");
   if (!(await lstat(root)).isDirectory()) throw new Error(`Unsafe destination directory: ${root}`);
   const groups = new Map<string, string[]>();
   const windowsNames = new Set<string>();
   for (const path of paths) {
-    safeParts(path);
+    safeParts(path, windowsPaths);
     const normalized = path.toLowerCase();
-    if (isWindows && windowsNames.has(normalized)) throw new Error(`Unsafe destination path (case conflict): ${path}`);
+    if (windowsPaths && windowsNames.has(normalized)) throw new Error(`Unsafe destination path (case conflict): ${path}`);
     windowsNames.add(normalized);
     const directory = posix.dirname(path);
     const group = groups.get(directory);
@@ -86,9 +85,9 @@ export async function repairFiles(
   let copied = 0;
   const remotePrefix = sourceRoot.replace(/\/+$/, "");
   for (const [directory, group] of groups) {
-    const parent = await ensureParent(root, directory === "." ? [] : safeParts(directory));
+    const parent = await ensureParent(root, directory === "." ? [] : safeParts(directory, windowsPaths), windowsPaths);
     const entries = new Map<string, string>();
-    if (isWindows) {
+    if (windowsPaths) {
       for (const name of await readdir(parent)) entries.set(name.toLowerCase(), name);
     }
     for (const path of group) {
@@ -98,7 +97,7 @@ export async function repairFiles(
         throw new Error(`Unsafe destination path (case conflict): ${path}`);
       }
       const target = await entryAt(join(parent, name));
-      if (target && (!target.isFile() || (isWindows && existingName !== name))) {
+      if (target && (!target.isFile() || (windowsPaths && existingName !== name))) {
         throw new Error(`Unsafe destination file: ${path}`);
       }
     }

@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveAdb } from "../../src/cli";
+import { resolveAdb } from "../../lib/adb";
 
 const serial = process.env.ADB_E2E_SERIAL?.trim();
 const cli = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));

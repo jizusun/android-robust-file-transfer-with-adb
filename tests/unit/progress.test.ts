@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { calculateProgress, formatProgress, parseTotalBytes } from "../../src/progress";
+import { calculateProgress, formatProgress, parseTotalBytes } from "../../lib/progress";
 
 const MiB = 1024 ** 2;
 

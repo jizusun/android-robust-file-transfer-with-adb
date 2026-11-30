@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { compareManifests, parseRemoteManifest } from "../../src/verify";
+import { compareManifests, parseRemoteManifest } from "../../lib/verify";
 
 test("reads sized files with spaces, apostrophes, or newlines", () => {
   const records = ["0", "./empty", "12", "./nested/a b's\nphoto.jpg", ""].join("\0");
