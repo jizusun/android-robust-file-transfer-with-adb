@@ -1,7 +1,7 @@
 import { expect, mock, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { parseOptions, runCopy } from "../../src/cli";
 
 async function withDestination(run: (destination: string) => Promise<void>) {
@@ -274,8 +274,10 @@ test("logs the resolved default cache path before scanning the phone", () =>
   withDestination(async (destination) => {
     const { deps, messages } = fakeAdb();
     await mkdir(destination);
-    const repair = parseOptions(["-s", "/remote", "-d", destination, "--repair", "--source-cache"]);
-    const line = `Android source cache: ${destination}.adb-bulk-source.json`;
+    const cacheDirectory = destination + "-cache";
+    const repair = parseOptions(["-s", "/remote", "-d", destination, "--repair", "--source-cache"], cacheDirectory);
+    expect(dirname(repair.sourceCache!)).toBe(cacheDirectory);
+    const line = `Android source cache: ${repair.sourceCache}`;
     expect(await runCopy(repair, {
       ...deps,
       getDeviceSerial: async () => "test-serial",
@@ -284,4 +286,18 @@ test("logs the resolved default cache path before scanning the phone", () =>
         return new Map();
       },
     })).toBe(0);
+  }));
+
+test("rejects a cache inside the backup before scanning or creating a directory", () =>
+  withDestination(async (destination) => {
+    const { deps } = fakeAdb();
+    await mkdir(destination);
+    const readRemoteManifest = mock(async () => new Map<string, number>());
+    await expect(runCopy({
+      ...options(destination), repair: true, sourceCache: join(destination, "nested", "source.json"),
+    }, {
+      ...deps, readRemoteManifest, getDeviceSerial: async () => "test-serial",
+    })).rejects.toThrow("outside the backup");
+    expect(readRemoteManifest).not.toHaveBeenCalled();
+    expect(await readdir(destination)).toEqual([]);
   }));

@@ -1,9 +1,49 @@
-import { lstat, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { createHash } from "node:crypto";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { Manifest } from "./verify";
 
 type SourceIdentity = { serial: string; source: string };
 type Cache = SourceIdentity & { format: "adb-bulk-source-v1"; files: [string, number][] };
+
+export function sourceCacheDirectory(): string {
+  const home = homedir();
+  if (process.platform === "win32") {
+    return join(process.env.LOCALAPPDATA || join(home, "AppData", "Local"), "adb-bulk", "cache");
+  }
+  const fallback = process.platform === "darwin" ? join(home, "Library", "Caches") : join(home, ".cache");
+  return join(process.env.XDG_CACHE_HOME || fallback, "adb-bulk");
+}
+
+export function defaultSourceCachePath(directory: string, destination: string, source: string): string {
+  const key = createHash("sha256").update(JSON.stringify([destination, source])).digest("hex");
+  return join(directory, `${key}.json`);
+}
+
+function isInside(folder: string, path: string): boolean {
+  const suffix = relative(folder, path);
+  return !isAbsolute(suffix) && suffix !== ".." && !suffix.startsWith(`..${sep}`);
+}
+
+async function resolveParent(path: string): Promise<string> {
+  try {
+    return await realpath(path);
+  } catch (error) {
+    const parent = dirname(path);
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT" || parent === path) throw error;
+    return join(await resolveParent(parent), basename(path));
+  }
+}
+
+export async function assertCacheOutsideBackup(path: string, destination: string): Promise<void> {
+  if (!isInside(destination, path)) {
+    const backup = await realpath(destination);
+    const cache = join(await resolveParent(dirname(path)), basename(path));
+    if (!isInside(backup, cache)) return;
+  }
+  throw new Error("The source cache must be outside the backup folder.");
+}
 
 async function readCache(path: string): Promise<Cache | undefined> {
   try {
@@ -43,6 +83,7 @@ export async function cachedSourceManifest(
 
   const manifest = await scan();
   const cache: Cache = { format: "adb-bulk-source-v1", ...identity, files: [...manifest] };
+  await mkdir(dirname(path), { recursive: true });
   const temporaryFolder = await mkdtemp(join(dirname(path), ".adb-bulk-cache-"));
   try {
     const temporaryFile = join(temporaryFolder, "source.json");

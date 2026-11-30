@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { parseOptions, resolveAdb } from "../../src/cli";
 
 test("parses long flags and applies the default interval", () => {
@@ -43,18 +43,20 @@ test("resolves ADB through PATH and reports when it is missing", () => {
   expect(() => resolveAdb(undefined, "", () => undefined)).toThrow("ADB not found");
 });
 
-test("defaults the source cache to a file beside the selected backup", () => {
-  expect(parseOptions(["--repair", "--source-cache", "-s", "/sdcard/DCIM", "-d", "backups/DCIM"]).sourceCache)
-    .toBe(resolve("backups/DCIM.adb-bulk-source.json"));
-  expect(parseOptions(["--repair", "-s", "/sdcard/DCIM", "-d", "backups/DCIM", "--source-cache"]).sourceCache)
-    .toBe(resolve("backups/DCIM.adb-bulk-source.json"));
+test("defaults the source cache to a stable file in the application cache directory", () => {
+  const cacheDirectory = resolve("app-cache");
+  const args = ["--repair", "-s", "/sdcard/DCIM", "-d", "backups/DCIM"];
+  const first = parseOptions(["--source-cache", ...args], cacheDirectory).sourceCache!;
+  expect(dirname(first)).toBe(cacheDirectory);
+  expect(parseOptions([...args, "--source-cache"], cacheDirectory).sourceCache).toBe(first);
+  expect(parseOptions([...args, "-d", "other/DCIM", "--source-cache"], cacheDirectory).sourceCache).not.toBe(first);
 });
 
 test("still accepts a custom cache path and allows refreshing the default", () => {
   const args = ["--repair", "-s", "/sdcard/DCIM", "-d", "backups/DCIM"];
   expect(parseOptions([...args, "--source-cache", "custom.json"]).sourceCache).toBe(resolve("custom.json"));
   expect(parseOptions([...args, "--source-cache", "--refresh-source-cache"])).toMatchObject({
-    sourceCache: resolve("backups/DCIM.adb-bulk-source.json"),
+    sourceCache: parseOptions([...args, "--source-cache"]).sourceCache,
     refreshSourceCache: true,
   });
   expect(parseOptions(args).sourceCache).toBeUndefined();

@@ -1,12 +1,12 @@
 #!/usr/bin/env bun
 import { existsSync } from "node:fs";
 import { mkdir, readdir, stat, statfs } from "node:fs/promises";
-import { basename, dirname, join, posix, resolve } from "node:path";
+import { join, posix, resolve } from "node:path";
 import { calculateProgress, formatProgress, parseTotalBytes } from "./progress";
 import { compareManifests, readLocalFileSizes, readLocalManifest, readRemoteManifest, shellQuote } from "./verify";
 import type { Manifest, ReportScanProgress, ScanProgress } from "./verify";
 import { filesNeedingRepair, pullRepairBatch, repairFiles } from "./repair";
-import { cachedSourceManifest } from "./source-cache";
+import { assertCacheOutsideBackup, cachedSourceManifest, defaultSourceCachePath, sourceCacheDirectory } from "./source-cache";
 
 export type Options = {
   source: string;
@@ -57,11 +57,11 @@ Options:
       --verify-only             Compare an existing folder without copying
       --repair                  Copy missing or wrong-size files into an existing folder
       --source-cache [PATH]     Save or reuse the Android file list with --repair
-                                Default: <backup-folder>.adb-bulk-source.json beside the backup
+                                Default: a file in the application's cache directory
       --refresh-source-cache    Rescan Android and refresh the saved list
   -h, --help                    Show this help`;
 
-export function parseOptions(args: string[]): Options {
+export function parseOptions(args: string[], cacheDirectory = sourceCacheDirectory()): Options {
   const options: Options = { source: "", destination: "", intervalSeconds: 5 };
   let cachePath: string | null | undefined;
   for (let i = 0; i < args.length; i++) {
@@ -113,7 +113,7 @@ export function parseOptions(args: string[]): Options {
   options.destination = resolve(options.destination);
   if (cachePath !== undefined) {
     options.sourceCache = cachePath === null
-      ? join(dirname(options.destination), `${basename(options.destination)}.adb-bulk-source.json`)
+      ? defaultSourceCachePath(cacheDirectory, options.destination, options.source)
       : resolve(cachePath);
   }
   return options;
@@ -223,6 +223,7 @@ export async function runCopy(options: Options, overrides: Partial<CopyDependenc
   const scanAndroid = () => scanForVerification("Android source", options.source, options.intervalSeconds, scanSource, report);
   let manifest: Manifest | undefined;
   if (options.repair && options.sourceCache) {
+    await assertCacheOutsideBackup(options.sourceCache, options.destination);
     report(`Android source cache: ${options.sourceCache}`);
     const serial = await deps.getDeviceSerial(adb);
     manifest = await cachedSourceManifest(options.sourceCache, { serial, source: options.source },

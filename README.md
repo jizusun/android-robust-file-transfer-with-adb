@@ -83,7 +83,7 @@ For repeated repairs against the same phone and folder, save the source list out
 adb-bulk -s /sdcard/DCIM -d ./DCIM-backup/DCIM --repair --source-cache
 ```
 
-This saves the list beside the backup as `./DCIM-backup/DCIM.adb-bulk-source.json`. Pass a path after `--source-cache` to choose a different file. Running the same command again reuses the saved list and checks the local files again. Add `--refresh-source-cache` after files on the phone are added, removed, or changed, or omit the cache option to scan the phone afresh.
+The default cache lives in the app's cache directory, for example `%LOCALAPPDATA%\adb-bulk\cache` on Windows. The CLI prints the full file path. To choose a different location, pass a path outside the backup after `--source-cache`. Running the same command again reuses the saved list and checks the local files again. Add `--refresh-source-cache` after files on the phone are added, removed, or changed, or omit the cache option to scan the phone afresh.
 
 ## Development
 
