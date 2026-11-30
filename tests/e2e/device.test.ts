@@ -124,3 +124,62 @@ test.skipIf(!serial)("copies real files from an ADB device", async () => {
     }
   }
 }, 120_000);
+
+test.skipIf(!serial)("previews and updates an existing backup, including Windows long paths", async () => {
+  const adb = resolveAdb();
+  const local = await mkdtemp(join(tmpdir(), "adb-bulk-update-"));
+  const remote = `/data/local/tmp/adb-bulk-update-${randomUUID()}`;
+  const fixture = join(local, "fixture.txt");
+  const target = join(local, "backup with a deliberately long directory name");
+  const longName = "long-".repeat(42) + ".txt";
+  const runAdb = (...args: string[]) => {
+    const result = Bun.spawnSync([adb, "-s", serial!, ...args], { stdout: "pipe", stderr: "pipe", timeout: 15_000 });
+    if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+  };
+  const runCli = (...flags: string[]) => Bun.spawnSync(
+    [process.execPath, cli, "--adb", adb, ...flags, `adb:${remote}/`, target],
+    { env: { ...process.env, ANDROID_SERIAL: serial }, stdout: "pipe", stderr: "pipe", timeout: 45_000 },
+  );
+  try {
+    runAdb("shell", "mkdir", remote);
+    await writeFile(fixture, "AAA");
+    runAdb("push", fixture, `${remote}/${longName}`);
+    runAdb("shell", "touch", "-m", "-t", "202501010101.01", `${remote}/${longName}`);
+    const fresh = runCli("-av", "--verify");
+    expect(fresh.exitCode, fresh.stderr.toString() + fresh.stdout.toString()).toBe(0);
+    if (process.platform === "win32") {
+      expect(fresh.stdout.toString()).toContain("ADB hit a Windows path length limit");
+      expect(fresh.stdout.toString()).toContain("Using a short temporary name");
+    }
+    const copiedFile = join(target, longName);
+    expect(await readFile(copiedFile, "utf8")).toBe("AAA");
+    const extra = join(target, "local-only.txt");
+    await writeFile(extra, "keep");
+
+    await writeFile(fixture, "BBB");
+    runAdb("push", fixture, `${remote}/${longName}`);
+    runAdb("shell", "touch", "-m", "-t", "202601010101.01", `${remote}/${longName}`);
+    const dryRun = runCli("-avn", "--stats");
+    expect(dryRun.exitCode, dryRun.stderr.toString()).toBe(0);
+    expect(dryRun.stdout.toString()).toContain("Update plan: 1 files, 3 bytes to copy.");
+    expect(dryRun.stdout.toString()).toContain("(DRY RUN)");
+    expect(await readFile(copiedFile, "utf8")).toBe("AAA");
+    const sizeOnly = runCli("-an", "--size-only");
+    expect(sizeOnly.exitCode, sizeOnly.stderr.toString()).toBe(0);
+    expect(sizeOnly.stdout.toString()).toContain("Update plan: 0 files");
+    const updated = runCli("-av", "--verify");
+    expect(updated.exitCode, updated.stderr.toString() + updated.stdout.toString()).toBe(0);
+    expect(updated.stdout.toString()).toContain("Update plan: 1 files, 3 bytes to copy.");
+    expect(await readFile(copiedFile, "utf8")).toBe("BBB");
+    expect(await readFile(extra, "utf8")).toBe("keep");
+    const unchanged = runCli("-an");
+    expect(unchanged.exitCode, unchanged.stderr.toString()).toBe(0);
+    expect(unchanged.stdout.toString()).toContain("Update plan: 0 files");
+  } finally {
+    try {
+      runAdb("shell", "rm", "-r", remote);
+    } finally {
+      await rm(local, { recursive: true, force: true });
+    }
+  }
+}, 120_000);

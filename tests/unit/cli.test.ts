@@ -106,3 +106,8 @@ test("rejects unsupported rsync flags and ambiguous positional arguments", () =>
   expect(() => parseOptions(["-s", "/remote", "/other", "backup"])).toThrow("Use either SOURCE DEST or");
   expect(() => parseOptions(["host:/remote", "backup"])).toThrow("Android source must be an absolute path");
 });
+
+test("accepts rsync's size-only comparison option", () => {
+  expect(parseOptions(["-avn", "--size-only", "/remote", "backup"]).sizeOnly).toBe(true);
+  expect(usage).toContain("--size-only");
+});

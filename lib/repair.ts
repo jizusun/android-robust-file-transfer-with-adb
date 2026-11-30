@@ -5,6 +5,14 @@ export function filesNeedingRepair(source: Manifest, destination: Manifest): str
   return [...source.keys()].filter((path) => source.get(path) !== destination.get(path));
 }
 
+export function isWindowsLongPathFailure(output: string): boolean {
+  for (const line of output.split(/[\r\n]+/)) {
+    const match = /^adb: error: (?:cannot create|failed to create directory) '(.*)': (?:Not a directory|File name too long)$/i.exec(line);
+    if (match && match[1].length >= 260) return true;
+  }
+  return false;
+}
+
 export function safeParts(path: string, windowsPaths: boolean): string[] {
   const parts = path.split("/");
   for (const part of parts) {

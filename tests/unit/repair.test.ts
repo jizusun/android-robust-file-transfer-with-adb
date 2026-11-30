@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { filesNeedingRepair, groupRepairPaths, repairBatches, safeParts } from "../../lib/repair";
+import { filesNeedingRepair, groupRepairPaths, isWindowsLongPathFailure, repairBatches, safeParts } from "../../lib/repair";
 
 test("selects missing and wrong-size files from two manifests", () => {
   const source = new Map([["same", 2], ["short", 4], ["missing", 0]]);
@@ -26,4 +26,11 @@ test("splits long repair commands while retaining input order", () => {
   expect([...repairBatches(["a", "b", "c"], "/remote", 42)]).toEqual([["a", "b"], ["c"]]);
   expect([...repairBatches(["a", "b"], "/remote")]).toEqual([["a", "b"]]);
   expect([...repairBatches([], "/remote")]).toEqual([]);
+});
+
+test("recognizes ADB's long destination path error without treating other errors as resumable", () => {
+  const prefix = 'adb: error: cannot create';
+  expect(isWindowsLongPathFailure(`${prefix} '${"x".repeat(288)}': Not a directory`)).toBe(true);
+  expect(isWindowsLongPathFailure(`${prefix} 'C:\\backup\\file': Not a directory`)).toBe(false);
+  expect(isWindowsLongPathFailure(`${prefix} '${"x".repeat(288)}': Permission denied`)).toBe(false);
 });

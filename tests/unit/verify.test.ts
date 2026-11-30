@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { compareManifests, ManifestReader } from "../../lib/verify";
+import { compareManifests, ManifestReader, planUpdates } from "../../lib/verify";
 
 function parseRemoteManifest(input: string) {
   const reader = new ManifestReader();
@@ -34,4 +34,20 @@ test("parses split file records from plain text chunks", () => {
   expect(reader.push("photo.jpg\0")).toEqual({ scanned: 1, last: "Camera/photo.jpg" });
   expect(reader.push("0\0./empty\0")).toEqual({ scanned: 2, last: "empty" });
   expect(reader.finish()).toEqual(new Map([["Camera/photo.jpg", 12], ["empty", 0]]));
+});
+
+test("parses file modification times in the Android scan", () => {
+  const reader = new ManifestReader();
+  reader.push(["3:1700000000", "./Camera/photo.jpg", "0:-1", "./empty", ""].join("\0"));
+  expect(reader.finish()).toEqual(new Map([["Camera/photo.jpg", 3], ["empty", 0]]));
+  expect(reader.modificationTimes).toEqual(new Map([["Camera/photo.jpg", 1700000000], ["empty", -1]]));
+  expect(() => new ManifestReader().push(["3:invalid", "./file", ""].join("\0"))).toThrow("Invalid entry");
+});
+
+test("uses size and modification time for updates, and ignores local extras", () => {
+  const source = { sizes: new Map([["same", 3], ["edited", 3], ["new", 2]]), modificationTimes: new Map([["same", 10], ["edited", 20], ["new", 20]]) };
+  const local = { sizes: new Map([["same", 3], ["edited", 3], ["extra", 2]]), modificationTimes: new Map([["same", 10], ["edited", 10], ["extra", 20]]) };
+  expect([...planUpdates(source, local)]).toEqual([["edited", 3], ["new", 2]]);
+  expect([...planUpdates(source, local, true)]).toEqual([["new", 2]]);
+  expect(compareManifests(source.sizes, local.sizes, true)).toEqual(['Missing: "new"']);
 });

@@ -1,23 +1,23 @@
-import { mkdir, readdir, stat, statfs } from "node:fs/promises";
+import { lstat, mkdir, readdir, stat, statfs } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Options } from "../lib/cli";
 import { calculateProgress, formatProgress } from "../lib/progress";
-import { filesNeedingRepair } from "../lib/repair";
+import { filesNeedingRepair, isWindowsLongPathFailure } from "../lib/repair";
 import { bulkLayout, formatFileList, formatRsyncProgress, formatRsyncSummary } from "../lib/rsync-output";
-import { compareManifests } from "../lib/verify";
-import type { Manifest, ReportScanProgress, ScanProgress } from "../lib/verify";
+import { compareManifests, planUpdates } from "../lib/verify";
+import type { FileSnapshot, Manifest, ReportScanProgress, ScanProgress } from "../lib/verify";
 import { getDeviceSerial, getTotalBytes, isDeviceReady, resolveAdb, startAdbPull } from "./adb";
 import type { TransferResult } from "./adb";
 import { repairFiles } from "./repair";
 import { assertCacheOutsideBackup, cachedSourceManifest } from "./source-cache";
-import { readLocalFileSizes, readLocalManifest, readRemoteManifest } from "./verify";
+import { readLocalFileSizes, readLocalManifest, readLocalSnapshot, readRemoteManifest, readRemoteSnapshot } from "./verify";
 
 type DirectoryStats = { bytes: number; files: number };
 
-async function inspectDestination(destination: string): Promise<string> {
+async function inspectDestination(destination: string, requireEmpty = true): Promise<string> {
   try {
     const entries = await readdir(destination);
-    if (entries.length) throw new Error(`Destination must be empty: ${destination}`);
+    if (requireEmpty && entries.length) throw new Error(`Destination must be empty: ${destination}`);
     return destination;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -38,6 +38,16 @@ async function inspectDestination(destination: string): Promise<string> {
 
 export async function assertEmptyDestination(destination: string): Promise<void> {
   if (await inspectDestination(destination) !== destination) await mkdir(destination, { recursive: true });
+}
+
+async function hasExistingFiles(folder: string): Promise<boolean> {
+  try {
+    if (!(await lstat(folder)).isDirectory()) throw new Error(`Unsafe destination directory: ${folder}`);
+    return (await readdir(folder)).length > 0;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
 }
 
 async function scanDirectory(root: string): Promise<DirectoryStats> {
@@ -69,20 +79,22 @@ function waitForPullOrInterval(done: Promise<TransferResult>, milliseconds: numb
 
 export async function runCopy(options: Options): Promise<number> {
   const adb = resolveAdb(options.adbPath);
-  const previewDirectory = options.dryRun ? await inspectDestination(options.destination) : undefined;
-  if (!options.dryRun && !options.verifyOnly && !options.repair) await assertEmptyDestination(options.destination);
-  if (!(await isDeviceReady(adb))) throw new Error("No authorized Android device is ready.");
   const report = console.log;
   const layout = bulkLayout(options.source, options.destination, options.contentsOnly ?? false);
+  const bulk = !options.verifyOnly && !options.repair;
+  const existingDirectory = bulk ? await inspectDestination(options.destination, false) : undefined;
+  const update = bulk && await hasExistingFiles(layout.target);
+  if (!(await isDeviceReady(adb))) throw new Error("No authorized Android device is ready.");
+  if (update && existingDirectory !== undefined) return updateExistingBackup(adb, options, layout, existingDirectory);
   const scanSource = (progress?: ReportScanProgress) => readRemoteManifest(adb, options.source, progress);
   const scanAndroid = () => scanForVerification("Android source", options.source, options.intervalSeconds, scanSource, report);
-  if (previewDirectory !== undefined) {
+  if (options.dryRun && existingDirectory !== undefined) {
     report(`Dry run: ${options.source} would be copied to ${layout.target}.`);
     const source = await scanAndroid();
     const bytes = manifestBytes(source);
     if (options.verbose) reportFileList(source, layout.prefix);
     report(`Dry run: ${source.size} files, ${bytes} bytes to copy.`);
-    if (options.preflight) await checkFreeSpace(previewDirectory, source.size, bytes);
+    if (options.preflight) await checkFreeSpace(existingDirectory, source.size, bytes);
     if (options.verify) report("Verification would compare file paths and sizes after the copy.");
     if (options.rsyncStyle) for (const line of formatRsyncSummary(bytes, source.size, options.stats ?? false, true)) report(line);
     report("Dry run complete. No files were copied or directories created.");
@@ -135,10 +147,11 @@ export async function runCopy(options: Options): Promise<number> {
   let totalBytes: number | null;
   if (manifest) {
     totalBytes = manifestBytes(manifest);
-    if (options.preflight) await checkFreeSpace(options.destination, manifest.size, totalBytes);
+    if (options.preflight) await checkFreeSpace(existingDirectory!, manifest.size, totalBytes);
   } else {
     totalBytes = await getTotalBytes(adb, options.source);
   }
+  if (existingDirectory !== options.destination) await mkdir(options.destination, { recursive: true });
   if (options.verbose && manifest) reportFileList(manifest, layout.prefix);
   if (options.verify) report("Verification 2/3: Run one bulk ADB pull.");
   const transfer = startAdbPull(adb, layout.remote, options.destination);
@@ -174,6 +187,11 @@ export async function runCopy(options: Options): Promise<number> {
     const stats = await scanDirectory(options.destination);
     reportProgress(stats, performance.now());
     if (result.exitCode !== 0) {
+      if (!interrupted && process.platform === "win32" && isWindowsLongPathFailure(result.stderr)) {
+        report("ADB hit a Windows path length limit. Continuing with an incremental copy.");
+        await mkdir(layout.target, { recursive: true });
+        return await updateExistingBackup(adb, options, layout, options.destination);
+      }
       const details = `${result.stderr}\n${result.stdout}`.trim().split(/\r?\n/).slice(-8).join("\n");
       if (details) report(details);
       report(`adb pull failed with exit code ${result.exitCode}.`);
@@ -192,6 +210,56 @@ export async function runCopy(options: Options): Promise<number> {
   } finally {
     process.off("SIGINT", stop);
   }
+}
+
+async function updateExistingBackup(
+  adb: string, options: Options, layout: ReturnType<typeof bulkLayout>, existingDirectory: string,
+): Promise<number> {
+  const report = console.log;
+  const method = options.sizeOnly ? "size only" : "size and modification time";
+  report(`${options.dryRun ? "Dry run: " : ""}Checking ${layout.target} by ${method}.`);
+  const source = await scanSnapshot("Android source", options.source, options.intervalSeconds,
+    (progress) => readRemoteSnapshot(adb, options.source, progress));
+  const local = await scanSnapshot("local folder", layout.target, options.intervalSeconds,
+    (progress) => readLocalSnapshot(layout.target, progress));
+  const planned = planUpdates(source, local, options.sizeOnly);
+  const total = manifestBytes(source.sizes);
+  const plannedBytes = manifestBytes(planned);
+  const paths = [...planned.keys()];
+  if (options.verbose) reportFileList(planned, layout.prefix);
+  report(`Update plan: ${planned.size} files, ${plannedBytes} bytes to copy.`);
+  if (options.preflight) await checkFreeSpace(existingDirectory, planned.size, plannedBytes);
+  if (!options.dryRun && paths.length) {
+    const started = performance.now();
+    await repairFiles(adb, options.source, layout.target, planned, paths, report,
+      options.sizeOnly ? undefined : source.modificationTimes);
+    if (options.progress) {
+      const elapsedSeconds = (performance.now() - started) / 1000;
+      const progress = calculateProgress(plannedBytes, plannedBytes, 0, elapsedSeconds);
+      report(formatRsyncProgress({ ...progress, files: planned.size, elapsedSeconds }));
+    }
+  }
+  if (options.verify) {
+    if (options.dryRun) report("Verification would compare file paths and sizes after the copy.");
+    else if (await verifyDestination(source.sizes, layout.target, options.intervalSeconds, report, true)) return 1;
+  }
+  for (const line of formatRsyncSummary(total, planned.size, options.stats ?? false, options.dryRun ?? false)) report(line);
+  return 0;
+}
+
+async function scanSnapshot(
+  label: string,
+  folder: string,
+  intervalSeconds: number,
+  scan: (progress: ReportScanProgress) => Promise<FileSnapshot>,
+): Promise<FileSnapshot> {
+  let modificationTimes: FileSnapshot["modificationTimes"] = new Map();
+  const sizes = await scanForVerification(label, folder, intervalSeconds, async (progress) => {
+    const snapshot = await scan(progress);
+    modificationTimes = snapshot.modificationTimes;
+    return snapshot.sizes;
+  }, console.log, "path, size, and modification time");
+  return { sizes, modificationTimes };
 }
 
 function reportFileList(manifest: Manifest, prefix: string): void {
@@ -218,8 +286,9 @@ async function scanForVerification(
   intervalSeconds: number,
   scan: (onProgress: ReportScanProgress) => Promise<Manifest>,
   report: (message: string) => void,
+  method = "path and size",
 ): Promise<Manifest> {
-  report(`Scanning ${label} ${JSON.stringify(folder)} by path and size.`);
+  report(`Scanning ${label} ${JSON.stringify(folder)} by ${method}.`);
   const started = performance.now();
   let latest: ScanProgress | undefined;
   let lastReported: ScanProgress | undefined;
@@ -257,10 +326,11 @@ async function verifyDestination(
   folder: string,
   intervalSeconds: number,
   report: (message: string) => void,
+  allowExtras = false,
 ): Promise<number> {
   const destination = await scanForVerification("local folder", folder, intervalSeconds, (progress) => readLocalManifest(folder, progress), report);
   report("Comparing source and destination file lists.");
-  const differences = compareManifests(source, destination);
+  const differences = compareManifests(source, destination, allowExtras);
   for (const difference of differences) report(difference);
   if (differences.length) {
     report(`Verification failed: ${differences.length} differences.`);

@@ -1,4 +1,5 @@
-import { lstat, mkdir, mkdtemp, readdir, rename, rm } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readdir, rename, rm, utimes } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import type { Manifest } from "../lib/verify";
 import { groupRepairPaths, repairBatches, safeParts } from "../lib/repair";
@@ -40,6 +41,40 @@ async function pullRepairBatch(adb: string, paths: string[], destination: string
   if (code !== 0) throw new Error(`ADB repair pull failed with exit code ${code}: ${stderr.trim()}`);
 }
 
+async function checkedStage(path: string, relative: string, expected: number | undefined, mtime: number | undefined) {
+  const staged = await entryAt(path);
+  if (!staged?.isFile() || staged.size !== expected) {
+    throw new Error(`Unexpected size for staged file ${JSON.stringify(relative)}.`);
+  }
+  if (mtime !== undefined && Math.floor(staged.mtimeMs / 1000) !== mtime) {
+    throw new Error(`Unexpected modification time for staged file ${JSON.stringify(relative)}.`);
+  }
+  return staged;
+}
+
+async function pullLongName(
+  adb: string, remote: string, parent: string, relative: string,
+  expected: number | undefined, mtime: number | undefined,
+): Promise<void> {
+  const shortFolder = await mkdtemp(join(tmpdir(), "ab-"));
+  try {
+    const shortFile = join(shortFolder, "file");
+    await pullRepairBatch(adb, [remote], shortFile);
+    const file = await checkedStage(shortFile, relative, expected, mtime);
+    const localFolder = await mkdtemp(join(parent, ".adb-bulk-repair-"));
+    try {
+      const localFile = join(localFolder, "file");
+      await copyFile(shortFile, localFile);
+      await utimes(localFile, file.atime, file.mtime);
+      await rename(localFile, join(parent, posix.basename(relative)));
+    } finally {
+      await rm(localFolder, { recursive: true, force: true });
+    }
+  } finally {
+    await rm(shortFolder, { recursive: true, force: true });
+  }
+}
+
 export async function repairFiles(
   adb: string,
   sourceRoot: string,
@@ -47,6 +82,7 @@ export async function repairFiles(
   source: Manifest,
   paths: string[],
   report: (message: string) => void,
+  modificationTimes?: ReadonlyMap<string, number>,
 ): Promise<void> {
   if (!sourceRoot.startsWith("/")) throw new Error("Repair requires an absolute Android source path.");
   if (!(await lstat(root)).isDirectory()) throw new Error(`Unsafe destination directory: ${root}`);
@@ -72,15 +108,22 @@ export async function repairFiles(
         throw new Error(`Unsafe destination file: ${path}`);
       }
     }
-    for (const batch of repairBatches(group, remotePrefix)) {
+    const shortPaths: string[] = [];
+    for (const path of group) {
+      if (!windowsPaths || join(parent, ".adb-bulk-repair-123456", posix.basename(path)).length < 260) {
+        shortPaths.push(path);
+        continue;
+      }
+      report(`Using a short temporary name for ${JSON.stringify(path)}.`);
+      await pullLongName(adb, `${remotePrefix}/${path}`, parent, path, source.get(path), modificationTimes?.get(path));
+      report(`Repaired ${++copied}/${paths.length} files.`);
+    }
+    for (const batch of repairBatches(shortPaths, remotePrefix)) {
       const stage = await mkdtemp(join(parent, ".adb-bulk-repair-"));
       try {
         await pullRepairBatch(adb, batch.map((path) => `${remotePrefix}/${path}`), stage);
         for (const path of batch) {
-          const staged = await entryAt(join(stage, posix.basename(path)));
-          if (!staged?.isFile() || staged.size !== source.get(path)) {
-            throw new Error(`Unexpected size for staged file ${JSON.stringify(path)}.`);
-          }
+          await checkedStage(join(stage, posix.basename(path)), path, source.get(path), modificationTimes?.get(path));
         }
         for (const path of batch) {
           const name = posix.basename(path);

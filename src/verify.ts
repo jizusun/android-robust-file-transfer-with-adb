@@ -1,21 +1,21 @@
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { ManifestReader } from "../lib/verify";
-import type { Manifest, ReportScanProgress } from "../lib/verify";
+import type { FileSnapshot, Manifest, ReportScanProgress } from "../lib/verify";
 import { shellQuote } from "./adb";
 
-async function readRemoteRecords(stream: ReadableStream<Uint8Array>, onProgress?: ReportScanProgress): Promise<Manifest> {
+async function readRemoteRecords(stream: ReadableStream<Uint8Array>, onProgress?: ReportScanProgress): Promise<FileSnapshot> {
   const reader = new ManifestReader();
   for await (const chunk of stream.pipeThrough(new TextDecoderStream("utf-8", { fatal: true }))) {
     const progress = reader.push(chunk);
     if (progress) onProgress?.(progress);
   }
-  return reader.finish();
+  return { sizes: reader.finish(), modificationTimes: reader.modificationTimes };
 }
 
-export async function readRemoteManifest(adb: string, source: string, onProgress?: ReportScanProgress): Promise<Manifest> {
+export async function readRemoteSnapshot(adb: string, source: string, onProgress?: ReportScanProgress): Promise<FileSnapshot> {
   // Batch stat calls and delimit filenames with NUL so spaces and newlines survive.
-  const batch = `sizes=$(stat -c %s "$@") || exit 1
+  const batch = `sizes=$(stat -c %s:%Y "$@") || exit 1
 set -f
 for size in $sizes; do
   [ "$#" -gt 0 ] || exit 1
@@ -38,9 +38,14 @@ find . -type f -exec sh -c ${shellQuote(batch)} sh {} +`;
   return result.value;
 }
 
+export async function readRemoteManifest(adb: string, source: string, onProgress?: ReportScanProgress): Promise<Manifest> {
+  return (await readRemoteSnapshot(adb, source, onProgress)).sizes;
+}
+
 export async function readLocalManifest(
   root: string,
   onProgress: ReportScanProgress,
+  modificationTimes?: Map<string, number>,
 ): Promise<Manifest> {
   const paths: string[] = [];
   const pending = [""];
@@ -52,20 +57,28 @@ export async function readLocalManifest(
       else if (entry.isFile()) paths.push(path);
     }
   }
-  return readLocalFileSizes(root, paths, onProgress);
+  return readLocalFileSizes(root, paths, onProgress, modificationTimes);
+}
+
+export async function readLocalSnapshot(root: string, onProgress: ReportScanProgress): Promise<FileSnapshot> {
+  const modificationTimes = new Map<string, number>();
+  return { sizes: await readLocalManifest(root, onProgress, modificationTimes), modificationTimes };
 }
 
 export async function readLocalFileSizes(
   root: string,
   paths: string[],
   onProgress?: ReportScanProgress,
+  modificationTimes?: Map<string, number>,
 ): Promise<Manifest> {
   const files = new Map<string, number>();
   onProgress?.({ total: paths.length, scanned: 0 });
   const concurrency = 16;
   for (let offset = 0; offset < paths.length; offset += concurrency) {
     await Promise.all(paths.slice(offset, offset + concurrency).map(async (path) => {
-      files.set(path, (await stat(join(root, path))).size);
+      const file = await stat(join(root, path));
+      files.set(path, file.size);
+      modificationTimes?.set(path, Math.floor(file.mtimeMs / 1000));
       onProgress?.({ total: paths.length, scanned: files.size, last: path });
     }));
   }

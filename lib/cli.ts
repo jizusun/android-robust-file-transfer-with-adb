@@ -19,6 +19,7 @@ export type Options = {
   verbose?: boolean;
   progress?: boolean;
   stats?: boolean;
+  sizeOnly?: boolean;
 };
 
 export const usage = `Usage: adb-bulk [options] <android-source> <local-destination>
@@ -37,6 +38,7 @@ Options:
       --progress, --info=progress2
                                 Show progress for the whole copy
       --stats                   Show file count and byte totals
+      --size-only               Ignore modification time when updating an existing backup
       --adb PATH                ADB executable or command on PATH (default: adb on PATH or ADB_PATH)
       --interval-seconds N      Progress update interval (default: 5)
       --preflight               Check source size and free disk space before copying
@@ -61,6 +63,10 @@ export function parseOptions(args: string[], cacheDirectory: string): Options {
     }
     if (key === "-" || !key.startsWith("-")) {
       paths.push(key);
+      continue;
+    }
+    if (key === "--size-only") {
+      options.sizeOnly = true;
       continue;
     }
     if (key === "-h" || key === "--help") return { ...options, help: true };
