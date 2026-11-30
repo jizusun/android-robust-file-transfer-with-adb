@@ -1,7 +1,8 @@
-import { expect, mock, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { dirname, resolve } from "node:path";
-import { main, parseOptions } from "../../lib/cli";
-import { resolveAdb } from "../../lib/adb";
+import { parseOptions as parse, usage } from "../../lib/cli";
+
+const parseOptions = (args: string[], cacheDirectory = resolve("app-cache")) => parse(args, cacheDirectory);
 
 test("parses long flags and applies the default interval", () => {
   expect(parseOptions(["--source", "/sdcard/Pictures", "--destination", "backup"])).toEqual({
@@ -39,11 +40,6 @@ test("reports missing option values and unknown options", () => {
   expect(() => parseOptions(["--other", "value"])).toThrow("Unknown option");
 });
 
-test("resolves ADB through PATH and reports when it is missing", () => {
-  expect(resolveAdb(undefined, "", (name) => name === "adb" ? "tools/adb" : undefined)).toBe("tools/adb");
-  expect(() => resolveAdb(undefined, "", () => undefined)).toThrow("ADB not found");
-});
-
 test("defaults the source cache to a stable file in the application cache directory", () => {
   const cacheDirectory = resolve("app-cache");
   const args = ["--repair", "-s", "/sdcard/DCIM", "-d", "backups/DCIM"];
@@ -73,16 +69,8 @@ test("parses verification switches and rejects incompatible modes", () => {
   expect(() => parseOptions([...args, "--repair", "--refresh-source-cache"])).toThrow("--refresh-source-cache requires");
 });
 
-test("prints help and dispatches transfer options", async () => {
-  const output = spyOn(console, "log").mockImplementation(() => {});
-  try {
-    const execute = mock(async () => 7);
-    expect(await main(["--help"], execute)).toBe(0);
-    expect(output).toHaveBeenCalledWith(expect.stringContaining("Usage: adb-bulk"));
-    expect(execute).not.toHaveBeenCalled();
-    expect(await main(["-s", "/remote", "-d", "backup", "--verify"], execute)).toBe(7);
-    expect(execute).toHaveBeenCalledWith(expect.objectContaining({ source: "/remote", verify: true }));
-  } finally {
-    output.mockRestore();
-  }
+test("documents the public repair and verification flags", () => {
+  expect(usage).toContain("Usage: adb-bulk");
+  expect(usage).toContain("--repair");
+  expect(usage).toContain("--verify-only");
 });

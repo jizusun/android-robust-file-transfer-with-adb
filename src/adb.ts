@@ -1,23 +1,19 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { parseTotalBytes } from "./progress";
+import { parseTotalBytes } from "../lib/progress";
 
 export type TransferResult = { exitCode: number; stdout: string; stderr: string };
 export type TransferHandle = { done: Promise<TransferResult>; stop: () => void };
 
-export function resolveAdb(
-  explicitPath?: string,
-  environmentPath = Bun.env.ADB_PATH,
-  which: (name: string) => string | undefined = (name) => Bun.which(name) ?? undefined,
-): string {
-  const requested = explicitPath ?? environmentPath;
+export function resolveAdb(explicitPath?: string): string {
+  const requested = explicitPath ?? Bun.env.ADB_PATH;
   if (requested) {
     if (existsSync(requested)) return resolve(requested);
-    const found = which(requested);
+    const found = Bun.which(requested);
     if (found) return found;
     throw new Error(`ADB executable not found: ${requested}`);
   }
-  const found = which("adb.exe") ?? which("adb");
+  const found = Bun.which("adb.exe") ?? Bun.which("adb");
   if (!found) throw new Error("ADB not found. Add Platform Tools to PATH or use --adb / ADB_PATH.");
   return found;
 }

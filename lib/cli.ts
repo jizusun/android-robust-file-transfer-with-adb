@@ -1,7 +1,19 @@
 import { resolve } from "node:path";
-import { runCopy } from "./copy";
-import type { Options } from "./copy";
-import { defaultSourceCachePath, sourceCacheDirectory } from "./source-cache";
+import { defaultSourceCachePath } from "./source-cache";
+
+export type Options = {
+  source: string;
+  destination: string;
+  intervalSeconds: number;
+  adbPath?: string;
+  help?: boolean;
+  preflight?: boolean;
+  verify?: boolean;
+  verifyOnly?: boolean;
+  repair?: boolean;
+  sourceCache?: string;
+  refreshSourceCache?: boolean;
+};
 
 export const usage = `Usage: adb-bulk --source <android-path> --destination <local-path> [options]
 
@@ -21,7 +33,7 @@ Options:
       --refresh-source-cache    Rescan Android and refresh the saved list
   -h, --help                    Show this help`;
 
-export function parseOptions(args: string[], cacheDirectory = sourceCacheDirectory()): Options {
+export function parseOptions(args: string[], cacheDirectory: string): Options {
   const options: Options = { source: "", destination: "", intervalSeconds: 5 };
   let cachePath: string | null | undefined;
   for (let i = 0; i < args.length; i++) {
@@ -77,13 +89,4 @@ export function parseOptions(args: string[], cacheDirectory = sourceCacheDirecto
       : resolve(cachePath);
   }
   return options;
-}
-
-export async function main(args = Bun.argv.slice(2), execute = runCopy): Promise<number> {
-  const options = parseOptions(args);
-  if (options.help) {
-    console.log(usage);
-    return 0;
-  }
-  return execute(options);
 }

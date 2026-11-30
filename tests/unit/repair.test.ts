@@ -1,46 +1,29 @@
-import { expect, mock, spyOn, test } from "bun:test";
-import * as fs from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { repairFiles } from "../../lib/repair";
+import { expect, test } from "bun:test";
+import { filesNeedingRepair, groupRepairPaths, repairBatches, safeParts } from "../../lib/repair";
 
-async function withRepair(run: (root: string, repair: (file: string) => Promise<void>) => Promise<void>) {
-  const root = await fs.mkdtemp(join(tmpdir(), "adb-bulk-repair-test-"));
-  const pull = mock(async () => { throw new Error("Unexpected pull"); });
-  try {
-    await run(root, (file) => repairFiles("adb", "/remote", root, new Map([[file, 3]]), [file], pull, () => {}, true));
-    expect(pull).not.toHaveBeenCalled();
-  } finally {
-    await fs.rm(root, { recursive: true, force: true });
+test("selects missing and wrong-size files from two manifests", () => {
+  const source = new Map([["same", 2], ["short", 4], ["missing", 0]]);
+  const local = new Map([["same", 2], ["short", 1], ["extra", 2]]);
+  expect(filesNeedingRepair(source, local)).toEqual(["short", "missing"]);
+});
+
+test("groups repair files by destination directory", () => {
+  expect(groupRepairPaths(["Camera/a", "notes", "Camera/b"], false)).toEqual(
+    new Map([["Camera", ["Camera/a", "Camera/b"]], [".", ["notes"]]]),
+  );
+  expect(groupRepairPaths(["Camera/a"], true).get("Camera")).toEqual(["Camera/a"]);
+  expect(() => groupRepairPaths(["Camera/a", "Camera/A"], true)).toThrow("case conflict");
+});
+
+test("protects against unsafe relative paths and reserved Windows names", () => {
+  expect(safeParts("Camera/photo.jpg", true)).toEqual(["Camera", "photo.jpg"]);
+  for (const path of ["../file", "Camera//file", "Camera\\file", "/file", "Camera/NUL.txt", "Camera/trailing."]) {
+    expect(() => safeParts(path, true)).toThrow("Unsafe destination path");
   }
-}
+});
 
-test("rejects escaping and reserved Windows paths before pulling", () => withRepair(async (_root, repair) => {
-  await expect(repair("../somewhere")).rejects.toThrow("Unsafe destination path");
-  await expect(repair("Camera/NUL.txt")).rejects.toThrow("Unsafe destination path");
-}));
-
-test("rejects a case conflict in a Windows folder or filename", () => withRepair(async (root, repair) => {
-  await fs.mkdir(join(root, "Camera"));
-  await fs.writeFile(join(root, "Camera", "Photo.jpg"), "old");
-  await expect(repair("camera/new.jpg")).rejects.toThrow("case conflict");
-  await expect(repair("Camera/photo.jpg")).rejects.toThrow("case conflict");
-  expect(await fs.readFile(join(root, "Camera", "Photo.jpg"), "utf8")).toBe("old");
-}));
-
-test("rejects replacing an existing folder with a file", () => withRepair(async (root, repair) => {
-  await fs.mkdir(join(root, "folder"));
-  await expect(repair("folder")).rejects.toThrow("Unsafe destination file");
-}));
-
-test("propagates inaccessible destination metadata instead of treating it as missing", () => withRepair(async (root, repair) => {
-  const original = fs.lstat;
-  const failure = Object.assign(new Error("Access denied"), { code: "EACCES" });
-  const stat = spyOn(fs, "lstat").mockImplementation((path, options) =>
-    path === join(root, "locked") ? Promise.reject(failure) : original(path, options));
-  try {
-    await expect(repair("locked")).rejects.toThrow("Access denied");
-  } finally {
-    stat.mockRestore();
-  }
-}));
+test("splits long repair commands while retaining input order", () => {
+  expect([...repairBatches(["a", "b", "c"], "/remote", 42)]).toEqual([["a", "b"], ["c"]]);
+  expect([...repairBatches(["a", "b"], "/remote")]).toEqual([["a", "b"]]);
+  expect([...repairBatches([], "/remote")]).toEqual([]);
+});

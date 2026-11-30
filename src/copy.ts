@@ -1,45 +1,17 @@
-import { join, posix } from "node:path";
-import { compareManifests, readLocalFileSizes, readLocalManifest, readRemoteManifest } from "./verify";
-import type { Manifest, ReportScanProgress, ScanProgress } from "./verify";
-import { filesNeedingRepair, pullRepairBatch, repairFiles } from "./repair";
-import { assertCacheOutsideBackup, cachedSourceManifest } from "./source-cache";
 import { mkdir, readdir, stat, statfs } from "node:fs/promises";
-import { calculateProgress, formatProgress } from "./progress";
+import { join, posix } from "node:path";
+import type { Options } from "../lib/cli";
+import { calculateProgress, formatProgress } from "../lib/progress";
+import { filesNeedingRepair } from "../lib/repair";
+import { compareManifests } from "../lib/verify";
+import type { Manifest, ReportScanProgress, ScanProgress } from "../lib/verify";
 import { getDeviceSerial, getTotalBytes, isDeviceReady, resolveAdb, startAdbPull } from "./adb";
-import type { TransferHandle, TransferResult } from "./adb";
-
-export type Options = {
-  source: string;
-  destination: string;
-  intervalSeconds: number;
-  adbPath?: string;
-  help?: boolean;
-  preflight?: boolean;
-  verify?: boolean;
-  verifyOnly?: boolean;
-  repair?: boolean;
-  sourceCache?: string;
-  refreshSourceCache?: boolean;
-};
+import type { TransferResult } from "./adb";
+import { repairFiles } from "./repair";
+import { assertCacheOutsideBackup, cachedSourceManifest } from "./source-cache";
+import { readLocalFileSizes, readLocalManifest, readRemoteManifest } from "./verify";
 
 type DirectoryStats = { bytes: number; files: number };
-
-export type CopyDependencies = {
-  findAdb: (path?: string) => string;
-  ensureEmptyDestination: (path: string) => Promise<void>;
-  isDeviceReady: (adb: string) => Promise<boolean>;
-  getDeviceSerial: (adb: string) => Promise<string>;
-  getTotalBytes: (adb: string, source: string) => Promise<number | null>;
-  readRemoteManifest: typeof readRemoteManifest;
-  pullRepairBatch: typeof pullRepairBatch;
-  availableBytes: (destination: string) => Promise<number>;
-  startPull: (adb: string, source: string, destination: string) => TransferHandle;
-  directoryStats: (path: string) => Promise<DirectoryStats>;
-  waitForPullOrInterval: (done: Promise<TransferResult>, milliseconds: number) => Promise<boolean>;
-  now: () => number;
-  onMessage: (message: string) => void;
-  onProgress: (message: string) => void;
-};
 
 export async function assertEmptyDestination(destination: string): Promise<void> {
   try {
@@ -78,33 +50,12 @@ function waitForPullOrInterval(done: Promise<TransferResult>, milliseconds: numb
   });
 }
 
-const defaultDependencies: CopyDependencies = {
-  findAdb: resolveAdb,
-  ensureEmptyDestination: assertEmptyDestination,
-  isDeviceReady,
-  getDeviceSerial,
-  getTotalBytes,
-  readRemoteManifest,
-  pullRepairBatch,
-  availableBytes: async (destination) => {
-    const { bavail, bsize } = await statfs(destination);
-    return bavail * bsize;
-  },
-  startPull: startAdbPull,
-  directoryStats: scanDirectory,
-  waitForPullOrInterval,
-  now: () => performance.now(),
-  onMessage: (message) => console.log(message),
-  onProgress: (message) => console.log(message),
-};
-
-export async function runCopy(options: Options, overrides: Partial<CopyDependencies> = {}): Promise<number> {
-  const deps = { ...defaultDependencies, ...overrides };
-  const adb = deps.findAdb(options.adbPath);
-  if (!options.verifyOnly && !options.repair) await deps.ensureEmptyDestination(options.destination);
-  if (!(await deps.isDeviceReady(adb))) throw new Error("No authorized Android device is ready.");
-  const report = deps.onMessage;
-  const scanSource = (progress?: ReportScanProgress) => deps.readRemoteManifest(adb, options.source, progress);
+export async function runCopy(options: Options): Promise<number> {
+  const adb = resolveAdb(options.adbPath);
+  if (!options.verifyOnly && !options.repair) await assertEmptyDestination(options.destination);
+  if (!(await isDeviceReady(adb))) throw new Error("No authorized Android device is ready.");
+  const report = console.log;
+  const scanSource = (progress?: ReportScanProgress) => readRemoteManifest(adb, options.source, progress);
   const scanAndroid = () => scanForVerification("Android source", options.source, options.intervalSeconds, scanSource, report);
   let manifest: Manifest | undefined;
   if (options.repair && options.sourceCache) {
@@ -113,7 +64,7 @@ export async function runCopy(options: Options, overrides: Partial<CopyDependenc
     report(options.refreshSourceCache
       ? "Repair 1/4: Scan Android and refresh the saved source list."
       : "Repair 1/4: Load the saved source list or scan Android to build it.");
-    const serial = await deps.getDeviceSerial(adb);
+    const serial = await getDeviceSerial(adb);
     manifest = await cachedSourceManifest(options.sourceCache, { serial, source: options.source },
       options.refreshSourceCache ?? false, scanAndroid, report);
   } else if (options.verify || options.verifyOnly || options.repair) {
@@ -134,7 +85,7 @@ export async function runCopy(options: Options, overrides: Partial<CopyDependenc
     report(`Repair plan: ${paths.length} missing or wrong-size files.`);
     if (paths.length) {
       report("Repair 3/4: Pull only missing and wrong-size files.");
-      await repairFiles(adb, options.source, options.destination, manifest, paths, deps.pullRepairBatch, report);
+      await repairFiles(adb, options.source, options.destination, manifest, paths, report);
       report("Repair 4/4: Recheck the files just copied.");
       report(`Rechecking ${paths.length} repaired files.`);
       const repaired = await readLocalFileSizes(options.destination, paths);
@@ -154,45 +105,46 @@ export async function runCopy(options: Options, overrides: Partial<CopyDependenc
   if (manifest) {
     totalBytes = manifestBytes(manifest);
     if (options.preflight) {
-      const free = await deps.availableBytes(options.destination);
-      deps.onMessage(`Preflight: ${manifest.size} files, ${totalBytes} bytes to copy, ${free} bytes available.`);
+      const { bavail, bsize } = await statfs(options.destination);
+      const free = bavail * bsize;
+      report(`Preflight: ${manifest.size} files, ${totalBytes} bytes to copy, ${free} bytes available.`);
       if (free < totalBytes) throw new Error("Not enough free space to copy the source files.");
     }
   } else {
-    totalBytes = await deps.getTotalBytes(adb, options.source);
+    totalBytes = await getTotalBytes(adb, options.source);
   }
   if (options.verify) report("Verification 2/3: Run one bulk ADB pull.");
-  const transfer = deps.startPull(adb, options.source, options.destination);
+  const transfer = startAdbPull(adb, options.source, options.destination);
   let interrupted = false;
   const stop = () => { interrupted = true; transfer.stop(); };
   process.once("SIGINT", stop);
 
-  const started = deps.now();
+  const started = performance.now();
   let previousBytes = 0;
   let previousSampleAt = started;
-  deps.onMessage(`Copying ${options.source} to ${options.destination}`);
-  deps.onMessage("Progress and speed are approximate. Ctrl+C stops the pull; rerunning recopies files.");
+  report(`Copying ${options.source} to ${options.destination}`);
+  report("Progress and speed are approximate. Ctrl+C stops the pull; rerunning recopies files.");
   try {
     while (true) {
-      const done = await deps.waitForPullOrInterval(transfer.done, options.intervalSeconds * 1000);
+      const done = await waitForPullOrInterval(transfer.done, options.intervalSeconds * 1000);
       if (done) break;
-      const stats = await deps.directoryStats(options.destination);
-      const now = deps.now();
+      const stats = await scanDirectory(options.destination);
+      const now = performance.now();
       const progress = calculateProgress(stats.bytes, totalBytes, previousBytes, (now - previousSampleAt) / 1000);
-      deps.onProgress(formatProgress({ ...progress, files: stats.files, elapsedSeconds: (now - started) / 1000 }));
+      report(formatProgress({ ...progress, files: stats.files, elapsedSeconds: (now - started) / 1000 }));
       previousBytes = stats.bytes;
       previousSampleAt = now;
     }
 
     const result = await transfer.done;
-    const stats = await deps.directoryStats(options.destination);
-    const now = deps.now();
+    const stats = await scanDirectory(options.destination);
+    const now = performance.now();
     const progress = calculateProgress(stats.bytes, totalBytes, previousBytes, (now - previousSampleAt) / 1000);
-    deps.onProgress(formatProgress({ ...progress, files: stats.files, elapsedSeconds: (now - started) / 1000 }));
+    report(formatProgress({ ...progress, files: stats.files, elapsedSeconds: (now - started) / 1000 }));
     if (result.exitCode !== 0) {
       const details = `${result.stderr}\n${result.stdout}`.trim().split(/\r?\n/).slice(-8).join("\n");
-      if (details) deps.onMessage(details);
-      deps.onMessage(`adb pull failed with exit code ${result.exitCode}.`);
+      if (details) report(details);
+      report(`adb pull failed with exit code ${result.exitCode}.`);
       if (options.verify) report("Verification skipped because the ADB pull failed.");
       return result.exitCode || 1;
     }
@@ -202,7 +154,7 @@ export async function runCopy(options: Options, overrides: Partial<CopyDependenc
       const copiedFolder = join(options.destination, posix.basename(options.source));
       if (await verifyDestination(manifest, copiedFolder, options.intervalSeconds, report)) return 1;
     }
-    deps.onMessage("Copy complete.");
+    report("Copy complete.");
     return 0;
   } finally {
     process.off("SIGINT", stop);

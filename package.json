@@ -7,6 +7,6 @@
   },
   "scripts": {
     "test": "bun test",
-    "test:coverage": "bun test --coverage"
+    "test:coverage": "bun test tests/unit --coverage"
   }
 }

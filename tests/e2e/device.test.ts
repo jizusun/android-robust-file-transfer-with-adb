@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveAdb } from "../../lib/adb";
+import { resolveAdb } from "../../src/adb";
 
 const serial = process.env.ADB_E2E_SERIAL?.trim();
 const cli = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
@@ -65,6 +65,11 @@ test.skipIf(!serial)("copies real files from an ADB device", async () => {
     await writeFile(notesPath, "partial");
     const extra = join(copied, "keep.txt");
     await writeFile(extra, "keep");
+    const mismatch = runCli(copied, "--verify-only");
+    expect(mismatch.exitCode, mismatch.stderr.toString()).toBe(1);
+    expect(mismatch.stdout.toString()).toContain('Missing: "nested/payload.bin"');
+    expect(mismatch.stdout.toString()).toContain('Size mismatch: "nested/notes.txt"');
+    expect(mismatch.stdout.toString()).toContain('Extra: "keep.txt"');
     const sourceCache = join(local, "source cache.json");
     const repair = runCli(copied, "--repair", "--source-cache", sourceCache);
     expect(repair.exitCode, repair.stderr.toString() + repair.stdout.toString()).toBe(0);
@@ -76,6 +81,18 @@ test.skipIf(!serial)("copies real files from an ADB device", async () => {
     expect(cached.exitCode, cached.stderr.toString() + cached.stdout.toString()).toBe(0);
     expect(cached.stdout.toString()).toContain("Using cached Android source list");
     expect(cached.stdout.toString()).toContain("Repair plan: 0");
+    expect(cached.stdout.toString()).toContain("Repair 3/4: No files need copying.");
+
+    const previous = "previous local file";
+    await writeFile(payloadPath, previous);
+    runAdb("push", note, `${remote}/nested/payload.bin`);
+    const stale = runCli(copied, "--repair", "--source-cache", sourceCache);
+    expect(stale.exitCode).toBe(1);
+    expect(stale.stderr.toString()).toContain("Unexpected size for staged file");
+    expect(await readFile(payloadPath, "utf8")).toBe(previous);
+    const refreshed = runCli(copied, "--repair", "--source-cache", sourceCache, "--refresh-source-cache");
+    expect(refreshed.exitCode, refreshed.stderr.toString() + refreshed.stdout.toString()).toBe(0);
+    expect(await readFile(payloadPath, "utf8")).toBe(text);
   } finally {
     try {
       if (seeded) runAdb("shell", "rm", "-r", remote);
