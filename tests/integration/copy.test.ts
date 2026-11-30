@@ -1,0 +1,80 @@
+import { expect, mock, test } from "bun:test";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runCopy } from "../../src/cli";
+
+async function withDestination(run: (destination: string) => Promise<void>) {
+  const root = await mkdtemp(join(tmpdir(), "adb-bulk-integration-"));
+  try {
+    await run(join(root, "backup"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+function fakeAdb(exitCode = 0) {
+  const messages: string[] = [];
+  const progress: string[] = [];
+  let clock = 0;
+  const startPull = mock((_adb: string, _source: string, destination: string) => ({
+    done: writeFile(join(destination, "sample.bin"), Buffer.alloc(1024)).then(() => ({
+      exitCode,
+      stdout: "",
+      stderr: exitCode ? "transport disconnected" : "",
+    })),
+    stop: () => {},
+  }));
+  return {
+    messages,
+    progress,
+    deps: {
+      findAdb: () => "test-adb",
+      isDeviceReady: mock(async () => true),
+      getTotalBytes: async () => 2048,
+      startPull,
+      now: () => clock++ * 1000,
+      onMessage: (message: string) => messages.push(message),
+      onProgress: (line: string) => progress.push(line),
+    },
+  };
+}
+
+const options = (destination: string) => ({ source: "/remote", destination, intervalSeconds: 1 });
+
+test("copies into a newly created directory and reports real filesystem stats", () =>
+  withDestination(async (destination) => {
+    const { deps, messages, progress } = fakeAdb();
+    expect(await runCopy(options(destination), deps)).toBe(0);
+    expect(deps.startPull).toHaveBeenCalledWith("test-adb", "/remote", destination);
+    expect(await readFile(join(destination, "sample.bin"))).toHaveLength(1024);
+    expect(progress.at(-1)).toMatch(/^50\.0%.*\| 1 files \|/);
+    expect(messages.at(-1)).toBe("Copy complete.");
+  }));
+
+test("protects existing files and never starts a pull into a nonempty destination", () =>
+  withDestination(async (destination) => {
+    const { deps } = fakeAdb();
+    await mkdir(destination);
+    const original = join(destination, "sample.bin");
+    await writeFile(original, "existing data");
+    await expect(runCopy(options(destination), deps)).rejects.toThrow("Destination must be empty");
+    expect(deps.startPull).not.toHaveBeenCalled();
+    expect(await readFile(original, "utf8")).toBe("existing data");
+  }));
+
+test("rejects an offline device without starting a pull", () =>
+  withDestination(async (destination) => {
+    const { deps } = fakeAdb();
+    deps.isDeviceReady.mockResolvedValue(false);
+    await expect(runCopy(options(destination), deps)).rejects.toThrow("No authorized Android device");
+    expect(deps.startPull).not.toHaveBeenCalled();
+  }));
+
+test("returns the ADB exit code and reports a failed transfer", () =>
+  withDestination(async (destination) => {
+    const { deps, messages } = fakeAdb(7);
+    expect(await runCopy(options(destination), deps)).toBe(7);
+    expect(messages).toContain("transport disconnected");
+    expect(messages).not.toContain("Copy complete.");
+  }));

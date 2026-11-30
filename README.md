@@ -46,10 +46,16 @@ This uses plain `adb pull`; it does not resume partial files or skip files on re
 
 ## Development
 
-The CLI and progress helpers are in `src/`; tests are in `tests/`. Run them with:
+The test suite follows a pyramid:
+
+- `tests/unit/` covers argument parsing, ADB lookup, and progress calculations without a device.
+- `tests/integration/` exercises the copy workflow with a real temporary directory and controlled ADB responses.
+- `tests/e2e/` launches the CLI with real ADB and verifies file contents on a phone or emulator.
+
+Run the unit and integration tests with:
 
 ```sh
 mise exec -- bun test
 ```
 
-To run the device test, use `adb devices` to find an authorized phone or emulator, then set `ADB_E2E_SERIAL` to its serial and run `mise exec -- bun test tests/device.test.ts`. The test writes two temporary files to the selected device, copies them with the CLI, compares their contents, and cleans up. The regular test suite skips this test unless a serial is supplied.
+To run the device test, use `adb devices` to find an authorized phone or emulator, then set `ADB_E2E_SERIAL` to its serial and run `mise exec -- bun test tests/e2e`. The test writes two temporary files to the selected device, copies them with the CLI, compares their contents, and cleans up. Without a serial, Bun skips the device test.
