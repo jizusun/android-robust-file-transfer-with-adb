@@ -5,6 +5,7 @@ import { join, posix, resolve } from "node:path";
 import { calculateProgress, formatProgress, parseTotalBytes } from "./progress";
 import { compareManifests, readLocalManifest, readRemoteManifest, shellQuote } from "./verify";
 import type { Manifest, ReportScanProgress, ScanProgress } from "./verify";
+import { filesNeedingRepair, pullRepairBatch, repairFiles } from "./repair";
 
 export type Options = {
   source: string;
@@ -15,6 +16,7 @@ export type Options = {
   preflight?: boolean;
   verify?: boolean;
   verifyOnly?: boolean;
+  repair?: boolean;
 };
 
 type DirectoryStats = { bytes: number; files: number };
@@ -27,6 +29,7 @@ export type CopyDependencies = {
   isDeviceReady: (adb: string) => Promise<boolean>;
   getTotalBytes: (adb: string, source: string) => Promise<number | null>;
   readRemoteManifest: typeof readRemoteManifest;
+  pullRepairBatch: typeof pullRepairBatch;
   availableBytes: (destination: string) => Promise<number>;
   startPull: (adb: string, source: string, destination: string) => TransferHandle;
   directoryStats: (path: string) => Promise<DirectoryStats>;
@@ -40,7 +43,7 @@ export const usage = `Usage: adb-bulk --source <android-path> --destination <loc
 
 Required:
   -s, --source PATH             Android folder to copy
-  -d, --destination PATH        Empty copy destination, or existing folder for --verify-only
+  -d, --destination PATH        Empty copy destination, or existing folder for --verify-only or --repair
 
 Options:
       --adb PATH                ADB executable or command on PATH (default: adb on PATH or ADB_PATH)
@@ -48,6 +51,7 @@ Options:
       --preflight               Check source size and free disk space before copying
       --verify                  Compare file paths and sizes after copying
       --verify-only             Compare an existing folder without copying
+      --repair                  Copy missing or wrong-size files into an existing folder
   -h, --help                    Show this help`;
 
 export function parseOptions(args: string[]): Options {
@@ -55,6 +59,10 @@ export function parseOptions(args: string[]): Options {
   for (let i = 0; i < args.length; i++) {
     const key = args[i];
     if (key === "-h" || key === "--help") return { ...options, help: true };
+    if (key === "--repair") {
+      options.repair = true;
+      continue;
+    }
     if (key === "--preflight" || key === "--verify" || key === "--verify-only") {
       if (key === "--preflight") options.preflight = true;
       else if (key === "--verify") options.verify = true;
@@ -77,6 +85,9 @@ export function parseOptions(args: string[]): Options {
   if (!options.destination) throw new Error("--destination is required");
   if (options.verifyOnly && (options.verify || options.preflight)) {
     throw new Error("--verify-only cannot be combined with --verify or --preflight");
+  }
+  if (options.repair && (options.verifyOnly || options.verify || options.preflight)) {
+    throw new Error("--repair cannot be combined with --verify-only, --verify, or --preflight");
   }
   options.destination = resolve(options.destination);
   return options;
@@ -157,6 +168,7 @@ const defaultDependencies: CopyDependencies = {
     return result.exitCode === 0 ? parseTotalBytes(new TextDecoder().decode(result.stdout)) : null;
   },
   readRemoteManifest,
+  pullRepairBatch,
   availableBytes: async (destination) => {
     const { bavail, bsize } = await statfs(destination);
     return bavail * bsize;
@@ -172,15 +184,32 @@ const defaultDependencies: CopyDependencies = {
 export async function runCopy(options: Options, overrides: Partial<CopyDependencies> = {}): Promise<number> {
   const deps = { ...defaultDependencies, ...overrides };
   const adb = deps.findAdb(options.adbPath);
-  if (!options.verifyOnly) await deps.ensureEmptyDestination(options.destination);
+  if (!options.verifyOnly && !options.repair) await deps.ensureEmptyDestination(options.destination);
   if (!(await deps.isDeviceReady(adb))) throw new Error("No authorized Android device is ready.");
   const report = deps.onMessage;
   const scanSource = (progress?: ReportScanProgress) => deps.readRemoteManifest(adb, options.source, progress);
-  const manifest = options.verify || options.verifyOnly
+  const manifest = options.verify || options.verifyOnly || options.repair
     ? await scanForVerification("Android source", options.source, options.intervalSeconds, scanSource, report)
     : options.preflight ? await scanSource() : undefined;
   if (options.verifyOnly && manifest) {
     return verifyDestination(manifest, options.destination, options.intervalSeconds, report);
+  }
+  if (options.repair && manifest) {
+    const scanLocal = (progress: ReportScanProgress) => readLocalManifest(options.destination, progress);
+    const destination = await scanForVerification("local folder", options.destination, options.intervalSeconds, scanLocal, report);
+    const paths = filesNeedingRepair(manifest, destination);
+    report(`Repair plan: ${paths.length} missing or wrong-size files.`);
+    if (paths.length) {
+      await repairFiles(adb, options.source, options.destination, manifest, paths, deps.pullRepairBatch, report);
+      const repaired = await scanForVerification("local folder", options.destination, options.intervalSeconds, scanLocal, report);
+      const differences = filesNeedingRepair(manifest, repaired);
+      if (differences.length) {
+        for (const path of differences) report(`Still missing or wrong size: ${JSON.stringify(path)}`);
+        return 1;
+      }
+    }
+    report(`Repair complete. Verified ${manifest.size} source files by path and size.`);
+    return 0;
   }
   let totalBytes: number | null;
   if (manifest) {

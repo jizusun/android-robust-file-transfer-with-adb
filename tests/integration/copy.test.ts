@@ -1,5 +1,5 @@
 import { expect, mock, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCopy } from "../../src/cli";
@@ -104,6 +104,62 @@ test("verify-only reports differences and leaves the destination untouched", () 
     expect(messages).toContain('Size mismatch: "sample.bin" (expected 1 bytes, found 8)');
     expect(deps.startPull).not.toHaveBeenCalled();
     expect(await readFile(path, "utf8")).toBe("existing");
+  }));
+
+test("repair pulls only missing or wrong-size files and keeps local extras", () =>
+  withDestination(async (destination) => {
+    const { deps, messages } = fakeAdb();
+    await mkdir(join(destination, "Camera"), { recursive: true });
+    await writeFile(join(destination, "Camera", "matching"), "old");
+    await writeFile(join(destination, "Camera", "short"), "x");
+    await writeFile(join(destination, "extra"), "keep");
+    const pullRepairBatch = mock(async (_adb: string, paths: string[], stage: string) => {
+      expect(paths).toEqual(["/remote/Camera/missing", "/remote/Camera/short"]);
+      await writeFile(join(stage, "missing"), "new");
+      await writeFile(join(stage, "short"), "full");
+    });
+    expect(await runCopy({ ...options(destination), repair: true }, {
+      ...deps,
+      readRemoteManifest: async () => new Map([["Camera/matching", 3], ["Camera/missing", 3], ["Camera/short", 4]]),
+      pullRepairBatch,
+    })).toBe(0);
+    expect(pullRepairBatch).toHaveBeenCalledTimes(1);
+    expect(deps.startPull).not.toHaveBeenCalled();
+    expect(await readFile(join(destination, "Camera", "matching"), "utf8")).toBe("old");
+    expect(await readFile(join(destination, "Camera", "missing"), "utf8")).toBe("new");
+    expect(await readFile(join(destination, "Camera", "short"), "utf8")).toBe("full");
+    expect(await readFile(join(destination, "extra"), "utf8")).toBe("keep");
+    expect(messages.at(-1)).toContain("Repair complete");
+  }));
+
+test("repair rejects an incomplete staged replacement and preserves the original", () =>
+  withDestination(async (destination) => {
+    const { deps } = fakeAdb();
+    await mkdir(destination);
+    const original = join(destination, "short");
+    await writeFile(original, "old");
+    await expect(runCopy({ ...options(destination), repair: true }, {
+      ...deps,
+      readRemoteManifest: async () => new Map([["short", 4]]),
+      pullRepairBatch: async (_adb, _paths, stage) => { await writeFile(join(stage, "short"), "x"); },
+    })).rejects.toThrow("Unexpected size");
+    expect(await readFile(original, "utf8")).toBe("old");
+  }));
+
+test("repair refuses to follow a linked destination directory", () =>
+  withDestination(async (destination) => {
+    const { deps } = fakeAdb();
+    const outside = destination + "-other";
+    await mkdir(destination);
+    await mkdir(outside);
+    await symlink(outside, join(destination, "Camera"), "junction");
+    const pullRepairBatch = mock(async () => {});
+    await expect(runCopy({ ...options(destination), repair: true }, {
+      ...deps,
+      readRemoteManifest: async () => new Map([["Camera/file", 4]]),
+      pullRepairBatch,
+    })).rejects.toThrow("Unsafe destination");
+    expect(pullRepairBatch).not.toHaveBeenCalled();
   }));
 
 test("logs verification phases and both scan totals", () =>

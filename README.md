@@ -36,6 +36,7 @@ Replace `--help` with `--source /sdcard/DCIM --destination ./DCIM-backup` to sta
     --preflight            Check estimated space before copying
     --verify               Compare file paths and sizes after copying
     --verify-only          Check an existing folder without copying
+    --repair               Copy missing or wrong-size files into an existing folder
 -h, --help                 Show help
 ```
 
@@ -45,7 +46,7 @@ For example, to copy a different Android folder:
 mise exec -- bun run src/cli.ts --source /sdcard/Pictures --destination ./Pictures-backup
 ```
 
-This uses plain `adb pull`; it does not resume partial files or skip files on rerun. Speed and progress are estimates based on files appearing locally.
+A normal bulk copy uses plain `adb pull` and requires an empty destination. Speed and progress are estimates based on files appearing locally.
 
 ## Fast verification
 
@@ -65,6 +66,14 @@ Verification compares relative paths and sizes of regular files. It reports miss
 
 The CLI first counts files, then reports how many it has scanned, how many remain, and the last relative path it scanned. It prints updates every five seconds by default. Use `--interval-seconds` to change the interval.
 
+To continue an interrupted copy, point `--repair` at the existing folder that corresponds to the Android source:
+
+```sh
+adb-bulk -s /sdcard/DCIM -d ./DCIM-backup/DCIM --repair
+```
+
+Repair compares paths and sizes, pulls only missing or differently sized files, and checks each staged file before placing it in the backup. Matching files and local extras are preserved. A final scan checks that the source files are present at the expected sizes. Run repair while the source and backup are idle.
+
 ## Development
 
 The test suite follows a pyramid:
@@ -79,4 +88,4 @@ Run the unit and integration tests with:
 mise exec -- bun test
 ```
 
-To run the device test, use `adb devices` to find an authorized phone or emulator, then set `ADB_E2E_SERIAL` to its serial and run `mise exec -- bun test tests/e2e`. The test writes two temporary files to the selected device, copies them with the CLI, compares their contents, and cleans up. Without a serial, Bun skips the device test.
+To run the device test, use `adb devices` to find an authorized phone or emulator, then set `ADB_E2E_SERIAL` to its serial and run `mise exec -- bun test tests/e2e`. The test copies two temporary files from the selected device, checks their contents, and exercises repair after simulating a partial backup. It cleans up afterward. Without a serial, Bun skips the device test.

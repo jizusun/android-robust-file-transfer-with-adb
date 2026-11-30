@@ -37,7 +37,7 @@ test.skipIf(!serial)("copies real files from an ADB device", async () => {
     runAdb("shell", "mkdir", "-p", `${remote}/nested`);
     seeded = true;
     runAdb("push", fixture, `${remote}/nested/payload.bin`);
-    runAdb("push", note, `${remote}/notes.txt`);
+    runAdb("push", note, `${remote}/nested/notes.txt`);
 
     const runCli = (folder: string, ...flags: string[]) => Bun.spawnSync([
       process.execPath, cli, "--adb", adb, "--source", remote, "--destination", folder, ...flags,
@@ -55,10 +55,22 @@ test.skipIf(!serial)("copies real files from an ADB device", async () => {
     expect(copy.stdout.toString()).toContain("Verified 2 files by path and size.");
     const copied = join(destination, posix.basename(remote));
     expect(await readFile(join(copied, "nested", "payload.bin"))).toEqual(contents);
-    expect(await readFile(join(copied, "notes.txt"), "utf8")).toBe(text);
+    const payloadPath = join(copied, "nested", "payload.bin");
+    const notesPath = join(copied, "nested", "notes.txt");
+    expect(await readFile(notesPath, "utf8")).toBe(text);
     const verify = runCli(copied, "--verify-only");
     expect(verify.exitCode, verify.stderr.toString()).toBe(0);
     expect(verify.stdout.toString()).toContain("Verified 2 files by path and size.");
+    await rm(payloadPath);
+    await writeFile(notesPath, "partial");
+    const extra = join(copied, "keep.txt");
+    await writeFile(extra, "keep");
+    const repair = runCli(copied, "--repair");
+    expect(repair.exitCode, repair.stderr.toString() + repair.stdout.toString()).toBe(0);
+    expect(repair.stdout.toString()).toContain("Repaired 2/2 files.");
+    expect(await readFile(payloadPath)).toEqual(contents);
+    expect(await readFile(notesPath, "utf8")).toBe(text);
+    expect(await readFile(extra, "utf8")).toBe("keep");
   } finally {
     try {
       if (seeded) runAdb("shell", "rm", "-r", remote);
