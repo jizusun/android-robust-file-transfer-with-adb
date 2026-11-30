@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { lstat, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -86,6 +86,17 @@ test.skipIf(!serial)("copies real files from an ADB device", async () => {
     const verify = runCli(copied, "--verify-only");
     expect(verify.exitCode, verify.stderr.toString()).toBe(0);
     expect(verify.stdout.toString()).toContain("Verified 2 files by path and size.");
+    const beforeForce = await stat(payloadPath);
+    await writeFile(payloadPath, Buffer.alloc(contents.length));
+    await utimes(payloadPath, beforeForce.atime, beforeForce.mtime);
+    const forceExtra = join(copied, "force-keep.txt");
+    await writeFile(forceExtra, "keep");
+    const forced = runArgs("--force-bulk", `adb:${remote}/`, copied);
+    expect(forced.exitCode, forced.stderr.toString() + forced.stdout.toString()).toBe(0);
+    expect(forced.stdout.toString()).toContain("Forced bulk copy");
+    expect(forced.stdout.toString()).not.toMatch(/Scanning|Update plan|Repair/);
+    expect(await readFile(payloadPath)).toEqual(contents);
+    expect(await readFile(forceExtra, "utf8")).toBe("keep");
     await rm(payloadPath);
     await writeFile(notesPath, "partial");
     const extra = join(copied, "keep.txt");
@@ -177,6 +188,20 @@ test.skipIf(!serial)("previews and updates an existing backup, including Windows
     const unchanged = runCli("-an");
     expect(unchanged.exitCode, unchanged.stderr.toString()).toBe(0);
     expect(unchanged.stdout.toString()).toContain("Update plan: 0 files");
+    if (process.platform === "win32") {
+      await writeFile(fixture, "CCC");
+      runAdb("push", fixture, `${remote}/${longName}`);
+      const forced = runCli("--force-bulk");
+      expect(forced.exitCode, forced.stderr.toString() + forced.stdout.toString()).toBe(0);
+      expect(forced.stdout.toString()).not.toMatch(/Scanning|Update plan|incremental copy/);
+      expect(await readFile(copiedFile, "utf8")).toBe("CCC");
+      const named = Bun.spawnSync(
+        [process.execPath, cli, "--adb", adb, "--force-bulk", `adb:${remote}`, target],
+        { env: { ...process.env, ANDROID_SERIAL: serial }, stdout: "pipe", stderr: "pipe", timeout: 45_000 },
+      );
+      expect(named.exitCode, named.stderr.toString() + named.stdout.toString()).toBe(0);
+      expect(await readFile(join(target, posix.basename(remote), longName), "utf8")).toBe("CCC");
+    }
   } finally {
     try {
       runAdb("shell", "rm", "-r", remote);

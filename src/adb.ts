@@ -1,6 +1,9 @@
 import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdtemp, rmdir, symlink, unlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, posix, resolve, win32 } from "node:path";
 import { parseTotalBytes } from "../lib/progress";
+import { safeParts } from "../lib/repair";
 
 export type TransferResult = { exitCode: number; stdout: string; stderr: string };
 export type TransferHandle = { done: Promise<TransferResult>; stop: () => void };
@@ -24,6 +27,43 @@ export function startAdbPull(adb: string, source: string, destination: string): 
   const stderr = new Response(child.stderr).text();
   const done = child.exited.then(async (exitCode) => ({ exitCode, stdout: await stdout, stderr: await stderr }));
   return { done, stop: () => child.kill() };
+}
+
+function nativePull(adb: string, source: string, destination: string): Promise<number> {
+  return Bun.spawn([adb, "pull", "-a", source, destination], {
+    stdin: "ignore", stdout: "inherit", stderr: "inherit",
+  }).exited;
+}
+
+export async function runNativeAdbPull(adb: string, source: string, destination: string): Promise<number> {
+  if (process.platform !== "win32") return nativePull(adb, source, destination);
+  if (!source.endsWith("/.")) return nativePull(adb, source, win32.toNamespacedPath(destination));
+
+  // ADB appends a literal dot for a contents-only pull, which Win32 extended paths reject.
+  // A directory junction lets ADB use the Android folder's name while writing to the exact target.
+  const namedSource = source.slice(0, -2);
+  const name = posix.basename(namedSource);
+  try {
+    safeParts(name, true);
+  } catch {
+    return nativePull(adb, source, destination);
+  }
+  const aliasRoot = await mkdtemp(join(tmpdir(), "adb-bulk-"));
+  try {
+    const alias = join(aliasRoot, name);
+    try {
+      await symlink(destination, alias, "junction");
+    } catch {
+      return await nativePull(adb, source, destination);
+    }
+    try {
+      return await nativePull(adb, namedSource, win32.toNamespacedPath(aliasRoot));
+    } finally {
+      await unlink(alias);
+    }
+  } finally {
+    await rmdir(aliasRoot);
+  }
 }
 
 export function shellQuote(value: string): string {

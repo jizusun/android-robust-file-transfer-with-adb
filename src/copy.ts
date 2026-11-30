@@ -6,7 +6,7 @@ import { filesNeedingRepair, isWindowsLongPathFailure } from "../lib/repair";
 import { bulkLayout, formatFileList, formatRsyncProgress, formatRsyncSummary } from "../lib/rsync-output";
 import { compareManifests, planUpdates } from "../lib/verify";
 import type { FileSnapshot, Manifest, ReportScanProgress, ScanProgress } from "../lib/verify";
-import { getDeviceSerial, getTotalBytes, isDeviceReady, resolveAdb, startAdbPull } from "./adb";
+import { getDeviceSerial, getTotalBytes, isDeviceReady, resolveAdb, runNativeAdbPull, startAdbPull } from "./adb";
 import type { TransferResult } from "./adb";
 import { repairFiles } from "./repair";
 import { assertCacheOutsideBackup, cachedSourceManifest } from "./source-cache";
@@ -81,6 +81,11 @@ export async function runCopy(options: Options): Promise<number> {
   const adb = resolveAdb(options.adbPath);
   const report = console.log;
   const layout = bulkLayout(options.source, options.destination, options.contentsOnly ?? false);
+  if (options.forceBulk) {
+    await mkdir(options.destination, { recursive: true });
+    report(`Forced bulk copy: ${options.source} to ${layout.target}.`);
+    return runNativeAdbPull(adb, layout.remote, options.destination);
+  }
   const bulk = !options.verifyOnly && !options.repair;
   const existingDirectory = bulk ? await inspectDestination(options.destination, false) : undefined;
   const update = bulk && await hasExistingFiles(layout.target);

@@ -111,3 +111,16 @@ test("accepts rsync's size-only comparison option", () => {
   expect(parseOptions(["-avn", "--size-only", "/remote", "backup"]).sizeOnly).toBe(true);
   expect(usage).toContain("--size-only");
 });
+
+test("accepts forced bulk copy with either path syntax", () => {
+  expect(parseOptions(["--force-bulk", "-a", "adb:/remote/", "backup"]))
+    .toMatchObject({ forceBulk: true, contentsOnly: true, source: "/remote/" });
+  expect(parseOptions(["--force-bulk", "--source", "/remote", "--destination", "backup"]).forceBulk).toBe(true);
+  expect(usage).toContain("--force-bulk");
+});
+
+test("rejects options that require scanning or updating when forcing a bulk pull", () => {
+  for (const flag of ["-n", "--verify", "--verify-only", "--preflight", "--repair", "--size-only", "-v", "--stats", "--info=progress2"]) {
+    expect(() => parseOptions(["--force-bulk", flag, "/remote", "backup"])).toThrow("--force-bulk cannot be combined");
+  }
+});

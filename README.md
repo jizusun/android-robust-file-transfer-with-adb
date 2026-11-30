@@ -40,6 +40,7 @@ Replace `--help` with `-av adb:/sdcard/DCIM ./DCIM-backup` to start the copy.
     --adb PATH             ADB executable or command on PATH
     --interval-seconds N   Progress update interval (default: 5)
 -n, --dry-run              Preview a bulk copy without writing files
+    --force-bulk           Overwrite with one pull and native ADB progress
     --preflight            Check estimated space before copying
     --verify               Compare file paths and sizes after copying
     --verify-only          Check an existing folder without copying
@@ -57,6 +58,14 @@ mise exec -- bun run src/cli.ts -av adb:/sdcard/Pictures ./Pictures-backup
 ```
 
 A new or empty target uses one bulk `adb pull`. An existing backup skips files with matching sizes and modification times and recopies changed or missing files in batches. It preserves local extras. ADB transfers whole files. Windows filenames that exceed ADB's path limit are pulled under a short temporary name before being placed at the original path.
+
+Use `--force-bulk` to overwrite matching files regardless of their metadata:
+
+```sh
+adb-bulk --force-bulk adb:/sdcard/DCIM ./DCIM-backup
+```
+
+Forced mode runs one `adb pull` and lets ADB show its own progress. It skips the CLI's scans and repair logic. On Windows it uses extended-length paths for long filenames. A contents-only copy uses a temporary directory junction where supported.
 
 ## Preview a bulk copy
 

@@ -9,6 +9,7 @@ export type Options = {
   help?: boolean;
   preflight?: boolean;
   dryRun?: boolean;
+  forceBulk?: boolean;
   verify?: boolean;
   verifyOnly?: boolean;
   repair?: boolean;
@@ -43,6 +44,7 @@ Options:
       --interval-seconds N      Progress update interval (default: 5)
       --preflight               Check source size and free disk space before copying
   -n, --dry-run                 Preview a bulk copy without creating folders or copying files
+      --force-bulk              Overwrite with one ADB pull, using ADB's progress and no repair
       --verify                  Compare file paths and sizes after copying
       --verify-only             Compare an existing folder without copying
       --repair                  Copy missing or wrong-size files into an existing folder
@@ -90,6 +92,10 @@ export function parseOptions(args: string[], cacheDirectory: string): Options {
       options.dryRun = true;
       continue;
     }
+    if (key === "--force-bulk") {
+      options.forceBulk = true;
+      continue;
+    }
     if (key === "--repair") {
       options.repair = true;
       continue;
@@ -132,6 +138,10 @@ export function parseOptions(args: string[], cacheDirectory: string): Options {
   if (!options.source) throw new Error("--source is required");
   if (!options.destination) throw new Error("--destination is required");
   if (options.source.endsWith("/")) options.contentsOnly = true;
+  if (options.forceBulk && (options.dryRun || options.preflight || options.verify || options.verifyOnly ||
+      options.repair || options.sizeOnly || options.verbose || options.progress || options.stats)) {
+    throw new Error("--force-bulk cannot be combined with preview, verification, repair, or custom reporting options.");
+  }
   if (options.dryRun && (options.repair || options.verifyOnly)) {
     throw new Error("--dry-run is for bulk copy and cannot be combined with --repair or --verify-only");
   }
