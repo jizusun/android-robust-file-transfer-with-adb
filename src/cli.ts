@@ -4,6 +4,7 @@ import { mkdir, readdir, stat, statfs } from "node:fs/promises";
 import { join, posix, resolve } from "node:path";
 import { calculateProgress, formatProgress, parseTotalBytes } from "./progress";
 import { compareManifests, readLocalManifest, readRemoteManifest, shellQuote } from "./verify";
+import type { Manifest } from "./verify";
 
 export type Options = {
   source: string;
@@ -173,14 +174,17 @@ export async function runCopy(options: Options, overrides: Partial<CopyDependenc
   const adb = deps.findAdb(options.adbPath);
   if (!options.verifyOnly) await deps.ensureEmptyDestination(options.destination);
   if (!(await deps.isDeviceReady(adb))) throw new Error("No authorized Android device is ready.");
-  const manifest = options.preflight || options.verify || options.verifyOnly
-    ? await deps.readRemoteManifest(adb, options.source)
-    : undefined;
-  if (options.verifyOnly && manifest) return verifyDestination(manifest, options.destination, deps.onMessage);
+  const report = deps.onMessage;
+  const scanSource = () => deps.readRemoteManifest(adb, options.source);
+  const manifest = options.verify || options.verifyOnly
+    ? await scanForVerification("Android source", options.source, options.intervalSeconds, scanSource, report)
+    : options.preflight ? await scanSource() : undefined;
+  if (options.verifyOnly && manifest) {
+    return verifyDestination(manifest, options.destination, options.intervalSeconds, report);
+  }
   let totalBytes: number | null;
   if (manifest) {
-    totalBytes = 0;
-    for (const bytes of manifest.values()) totalBytes += bytes;
+    totalBytes = manifestBytes(manifest);
     if (options.preflight) {
       const free = await deps.availableBytes(options.destination);
       deps.onMessage(`Preflight: ${manifest.size} files, ${totalBytes} bytes to copy, ${free} bytes available.`);
@@ -225,7 +229,7 @@ export async function runCopy(options: Options, overrides: Partial<CopyDependenc
     if (interrupted) return 130;
     if (options.verify && manifest) {
       const copiedFolder = join(options.destination, posix.basename(options.source));
-      if (await verifyDestination(manifest, copiedFolder, deps.onMessage)) return 1;
+      if (await verifyDestination(manifest, copiedFolder, options.intervalSeconds, report)) return 1;
     }
     deps.onMessage("Copy complete.");
     return 0;
@@ -234,12 +238,44 @@ export async function runCopy(options: Options, overrides: Partial<CopyDependenc
   }
 }
 
-async function verifyDestination(
-  source: Awaited<ReturnType<typeof readRemoteManifest>>,
+function manifestBytes(manifest: Manifest): number {
+  let total = 0;
+  for (const size of manifest.values()) total += size;
+  return total;
+}
+
+async function scanForVerification(
+  label: string,
   folder: string,
+  intervalSeconds: number,
+  scan: () => Promise<Manifest>,
+  report: (message: string) => void,
+): Promise<Manifest> {
+  report(`Scanning ${label} ${JSON.stringify(folder)} by path and size.`);
+  const started = performance.now();
+  const timer = setInterval(() => {
+    const elapsed = Math.floor((performance.now() - started) / 1000);
+    report(`Still scanning ${label} (${elapsed}s elapsed).`);
+  }, intervalSeconds * 1000);
+  try {
+    const manifest = await scan();
+    const summary = label.charAt(0).toUpperCase() + label.slice(1);
+    report(`${summary} scan complete: ${manifest.size} files, ${manifestBytes(manifest)} bytes.`);
+    return manifest;
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+async function verifyDestination(
+  source: Manifest,
+  folder: string,
+  intervalSeconds: number,
   report: (message: string) => void,
 ): Promise<number> {
-  const differences = compareManifests(source, await readLocalManifest(folder));
+  const destination = await scanForVerification("local folder", folder, intervalSeconds, () => readLocalManifest(folder), report);
+  report("Comparing source and destination file lists.");
+  const differences = compareManifests(source, destination);
   for (const difference of differences) report(difference);
   if (differences.length) {
     report(`Verification failed: ${differences.length} differences.`);

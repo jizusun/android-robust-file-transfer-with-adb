@@ -105,3 +105,48 @@ test("verify-only reports differences and leaves the destination untouched", () 
     expect(deps.startPull).not.toHaveBeenCalled();
     expect(await readFile(path, "utf8")).toBe("existing");
   }));
+
+test("logs verification phases and both scan totals", () =>
+  withDestination(async (destination) => {
+    const { deps, messages } = fakeAdb();
+    await mkdir(destination);
+    await writeFile(join(destination, "sample.bin"), "abc");
+    expect(await runCopy({ ...options(destination), verifyOnly: true }, {
+      ...deps,
+      readRemoteManifest: async () => {
+        expect(messages.at(-1)).toBe('Scanning Android source "/remote" by path and size.');
+        return new Map([["sample.bin", 3]]);
+      },
+    })).toBe(0);
+    expect(messages).toEqual([
+      'Scanning Android source "/remote" by path and size.',
+      "Android source scan complete: 1 files, 3 bytes.",
+      `Scanning local folder ${JSON.stringify(destination)} by path and size.`,
+      "Local folder scan complete: 1 files, 3 bytes.",
+      "Comparing source and destination file lists.",
+      "Verified 1 files by path and size.",
+    ]);
+  }));
+
+test("reports that verification is active during a slow scan", () =>
+  withDestination(async (destination) => {
+    const { deps } = fakeAdb();
+    await mkdir(destination);
+    const { promise, resolve } = Promise.withResolvers<Map<string, number>>();
+    const messages: string[] = [];
+    const result = runCopy({ ...options(destination), intervalSeconds: 0.01, verifyOnly: true }, {
+      ...deps,
+      readRemoteManifest: () => promise,
+      onMessage: (message) => {
+        messages.push(message);
+        if (message.startsWith("Still scanning Android source")) resolve(new Map());
+      },
+    });
+    const fallback = setTimeout(() => resolve(new Map()), 100);
+    try {
+      expect(await result).toBe(0);
+      expect(messages).toContainEqual(expect.stringMatching(/^Still scanning Android source/));
+    } finally {
+      clearTimeout(fallback);
+    }
+  }));
