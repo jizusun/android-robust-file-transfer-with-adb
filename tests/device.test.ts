@@ -1,0 +1,62 @@
+import { expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, posix } from "node:path";
+import { fileURLToPath } from "node:url";
+import { resolveAdb } from "../src/cli";
+
+const serial = process.env.ADB_E2E_SERIAL?.trim();
+const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+
+test.skipIf(!serial)("copies real files from an ADB device", async () => {
+  const adb = resolveAdb();
+  const local = await mkdtemp(join(tmpdir(), "adb-bulk-e2e-"));
+  const remote = `/data/local/tmp/adb-bulk-e2e-${randomUUID()}`;
+  const fixture = join(local, "payload.bin");
+  const note = join(local, "notes.txt");
+  const contents = Buffer.from(Array.from({ length: 8192 }, (_, index) => index % 256));
+  const text = "ADB end-to-end test\n";
+  const destination = join(local, "copy with spaces");
+
+  function runAdb(...args: string[]) {
+    const result = Bun.spawnSync([adb, "-s", serial!, ...args], {
+      stdout: "pipe", stderr: "pipe", timeout: 15_000,
+    });
+    if (result.exitCode !== 0) {
+      throw new Error(`adb ${args[0]} failed: ${result.stderr.toString().trim()}`);
+    }
+    return result.stdout.toString().trim();
+  }
+
+  let seeded = false;
+  try {
+    expect(runAdb("get-state")).toBe("device");
+    await writeFile(fixture, contents);
+    await writeFile(note, text);
+    runAdb("shell", "mkdir", "-p", `${remote}/nested`);
+    seeded = true;
+    runAdb("push", fixture, `${remote}/nested/payload.bin`);
+    runAdb("push", note, `${remote}/notes.txt`);
+
+    const copy = Bun.spawnSync([
+      process.execPath, cli, "--adb", adb, "--source", remote,
+      "--destination", destination,
+    ], {
+      env: { ...process.env, ANDROID_SERIAL: serial },
+      stdout: "pipe", stderr: "pipe", timeout: 30_000,
+    });
+    expect(copy.exitCode, copy.stderr.toString() + copy.stdout.toString()).toBe(0);
+    expect(copy.stdout.toString()).toContain("Copy complete.");
+    expect(copy.stdout.toString()).toContain("2 files");
+    const copied = join(destination, posix.basename(remote));
+    expect(await readFile(join(copied, "nested", "payload.bin"))).toEqual(contents);
+    expect(await readFile(join(copied, "notes.txt"), "utf8")).toBe(text);
+  } finally {
+    try {
+      if (seeded) runAdb("shell", "rm", "-r", remote);
+    } finally {
+      await rm(local, { recursive: true, force: true });
+    }
+  }
+}, 120_000);

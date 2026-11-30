@@ -14,7 +14,7 @@ mise install
 mise exec -- bun run src/cli.ts --source /sdcard/DCIM --destination ./DCIM-backup
 ```
 
-The source and destination are required. Relative destination paths resolve from the current working directory. The destination must be empty.
+The source and destination are required. Relative destination paths resolve from the current working directory. The destination must be empty. ADB creates the source folder inside it, such as `./DCIM-backup/DCIM` in the example above.
 
 ## Run with bunx
 
@@ -51,3 +51,5 @@ The CLI and progress helpers are in `src/`; tests are in `tests/`. Run them with
 ```sh
 mise exec -- bun test
 ```
+
+To run the device test, use `adb devices` to find an authorized phone or emulator, then set `ADB_E2E_SERIAL` to its serial and run `mise exec -- bun test tests/device.test.ts`. The test writes two temporary files to the selected device, copies them with the CLI, compares their contents, and cleans up. The regular test suite skips this test unless a serial is supplied.
