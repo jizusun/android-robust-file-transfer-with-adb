@@ -129,6 +129,8 @@ test("repair pulls only missing or wrong-size files and keeps local extras", () 
     expect(await readFile(join(destination, "Camera", "missing"), "utf8")).toBe("new");
     expect(await readFile(join(destination, "Camera", "short"), "utf8")).toBe("full");
     expect(await readFile(join(destination, "extra"), "utf8")).toBe("keep");
+    expect(messages.filter((message) => message.startsWith('Scanning local folder "'))).toHaveLength(1);
+    expect(messages).toContain("Rechecking 2 repaired files.");
     expect(messages.at(-1)).toContain("Repair complete");
   }));
 
@@ -185,7 +187,7 @@ test("logs verification phases and both scan totals", () =>
     ]);
   }));
 
-test("reports that verification is active during a slow scan", () =>
+test("reports scan progress before the Android total is known", () =>
   withDestination(async (destination) => {
     const { deps } = fakeAdb();
     await mkdir(destination);
@@ -194,19 +196,76 @@ test("reports that verification is active during a slow scan", () =>
     const result = runCopy({ ...options(destination), intervalSeconds: 0.01, verifyOnly: true }, {
       ...deps,
       readRemoteManifest: (_adb, _source, onProgress) => {
-        onProgress?.({ total: 3, scanned: 1, last: "Camera/photo.jpg" });
+        onProgress?.({ scanned: 1, last: "Camera/photo.jpg" });
         return promise;
       },
       onMessage: (message) => {
         messages.push(message);
-        if (message.includes("1/3 files, 2 remaining")) resolve(new Map());
+        if (message.includes("1 files scanned, total pending")) resolve(new Map());
       },
     });
     const fallback = setTimeout(() => resolve(new Map()), 100);
     try {
       expect(await result).toBe(0);
-      expect(messages).toContain('Scanning Android source: 1/3 files, 2 remaining, last scanned "Camera/photo.jpg".');
+      expect(messages).toContain('Scanning Android source: 1 files scanned, total pending, last scanned "Camera/photo.jpg".');
     } finally {
       clearTimeout(fallback);
     }
+  }));
+
+test("reads multiple local file sizes concurrently", () =>
+  withDestination(async (destination) => {
+    const { readLocalManifest } = await import("../../src/verify");
+    await mkdir(destination);
+    await writeFile(join(destination, "a"), "aa");
+    await writeFile(join(destination, "b"), "bbb");
+    const { promise, resolve } = Promise.withResolvers<void>();
+    let active = 0;
+    let peak = 0;
+    const fallback = setTimeout(resolve, 150);
+    try {
+      const manifest = await readLocalManifest(destination, () => {}, async (path: string) => {
+        active++;
+        peak = Math.max(peak, active);
+        if (active === 2) resolve();
+        await promise;
+        active--;
+        return path.endsWith("a") ? 2 : 3;
+      });
+      expect(peak).toBe(2);
+      expect(manifest).toEqual(new Map([["a", 2], ["b", 3]]));
+    } finally {
+      clearTimeout(fallback);
+    }
+  }));
+
+test("repair reuses an explicit source cache and refreshes it on request", () =>
+  withDestination(async (destination) => {
+    const { deps, messages } = fakeAdb();
+    await mkdir(destination);
+    await writeFile(join(destination, "sample.bin"), "abc");
+    const readRemoteManifest = mock(async () => new Map([["sample.bin", 3]]));
+    const repair = { ...options(destination), repair: true, sourceCache: destination + ".json" };
+    const dependencies = { ...deps, readRemoteManifest, getDeviceSerial: async () => "test-serial" };
+    const first = await runCopy(repair, dependencies);
+    const second = await runCopy(repair, dependencies);
+    expect([first, second]).toEqual([0, 0]);
+    expect(readRemoteManifest).toHaveBeenCalledTimes(1);
+    expect(messages.some((message) => message.includes("Using cached Android source list"))).toBe(true);
+    expect(await runCopy({ ...repair, refreshSourceCache: true }, dependencies)).toBe(0);
+    expect(readRemoteManifest).toHaveBeenCalledTimes(2);
+  }));
+
+test("repair refuses to reuse a cache from a different Android device", () =>
+  withDestination(async (destination) => {
+    const { deps } = fakeAdb();
+    await mkdir(destination);
+    const readRemoteManifest = mock(async () => new Map<string, number>());
+    const repair = { ...options(destination), repair: true, sourceCache: destination + ".json" };
+    const dependencies = { ...deps, readRemoteManifest, getDeviceSerial: async () => "first-device" };
+    expect(await runCopy(repair, dependencies)).toBe(0);
+    await expect(runCopy(repair, {
+      ...dependencies, getDeviceSerial: async () => "second-device",
+    })).rejects.toThrow("different Android device or source");
+    expect(readRemoteManifest).toHaveBeenCalledTimes(1);
   }));

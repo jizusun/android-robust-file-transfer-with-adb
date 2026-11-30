@@ -65,12 +65,17 @@ test.skipIf(!serial)("copies real files from an ADB device", async () => {
     await writeFile(notesPath, "partial");
     const extra = join(copied, "keep.txt");
     await writeFile(extra, "keep");
-    const repair = runCli(copied, "--repair");
+    const sourceCache = join(local, "source cache.json");
+    const repair = runCli(copied, "--repair", "--source-cache", sourceCache);
     expect(repair.exitCode, repair.stderr.toString() + repair.stdout.toString()).toBe(0);
     expect(repair.stdout.toString()).toContain("Repaired 2/2 files.");
     expect(await readFile(payloadPath)).toEqual(contents);
     expect(await readFile(notesPath, "utf8")).toBe(text);
     expect(await readFile(extra, "utf8")).toBe("keep");
+    const cached = runCli(copied, "--repair", "--source-cache", sourceCache);
+    expect(cached.exitCode, cached.stderr.toString() + cached.stdout.toString()).toBe(0);
+    expect(cached.stdout.toString()).toContain("Using cached Android source list");
+    expect(cached.stdout.toString()).toContain("Repair plan: 0");
   } finally {
     try {
       if (seeded) runAdb("shell", "rm", "-r", remote);

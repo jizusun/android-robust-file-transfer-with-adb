@@ -37,6 +37,9 @@ Replace `--help` with `--source /sdcard/DCIM --destination ./DCIM-backup` to sta
     --verify               Compare file paths and sizes after copying
     --verify-only          Check an existing folder without copying
     --repair               Copy missing or wrong-size files into an existing folder
+    --source-cache PATH    Save or reuse the Android file list with repair
+    --refresh-source-cache
+                           Rescan Android and refresh the saved list
 -h, --help                 Show help
 ```
 
@@ -64,7 +67,7 @@ adb-bulk -s /sdcard/DCIM -d ./DCIM-backup/DCIM --verify-only
 
 Verification compares relative paths and sizes of regular files. It reports missing, extra, and differently sized files and returns exit code 1 if they differ. This check cannot detect changes that leave the file size unchanged.
 
-The CLI first counts files, then reports how many it has scanned, how many remain, and the last relative path it scanned. It prints updates every five seconds by default. Use `--interval-seconds` to change the interval.
+The phone scan reports how many files it has scanned and the last relative path. The exact phone total appears when the scan finishes. The local scan counts files first and then reports how many remain. Updates appear every five seconds by default. Use `--interval-seconds` to change the interval.
 
 To continue an interrupted copy, point `--repair` at the existing folder that corresponds to the Android source:
 
@@ -72,7 +75,15 @@ To continue an interrupted copy, point `--repair` at the existing folder that co
 adb-bulk -s /sdcard/DCIM -d ./DCIM-backup/DCIM --repair
 ```
 
-Repair compares paths and sizes, pulls only missing or differently sized files, and checks each staged file before placing it in the backup. Matching files and local extras are preserved. A final scan checks that the source files are present at the expected sizes. Run repair while the source and backup are idle.
+Repair compares paths and sizes, pulls only missing or differently sized files, and checks each staged file before placing it in the backup. Matching files and local extras are preserved. The final check rereads only the repaired files. Run repair while the source and backup are idle.
+
+For repeated repairs against the same phone and folder, save the source list outside the backup:
+
+```sh
+adb-bulk -s /sdcard/DCIM -d ./DCIM-backup/DCIM --repair --source-cache ./dcim-source.json
+```
+
+Running the same command again reuses the saved list and checks the local files again. Add `--refresh-source-cache` after files on the phone are added, removed, or changed, or omit the cache option to scan the phone afresh.
 
 ## Development
 

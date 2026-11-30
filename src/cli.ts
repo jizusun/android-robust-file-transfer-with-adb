@@ -3,9 +3,10 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, stat, statfs } from "node:fs/promises";
 import { join, posix, resolve } from "node:path";
 import { calculateProgress, formatProgress, parseTotalBytes } from "./progress";
-import { compareManifests, readLocalManifest, readRemoteManifest, shellQuote } from "./verify";
+import { compareManifests, readLocalFileSizes, readLocalManifest, readRemoteManifest, shellQuote } from "./verify";
 import type { Manifest, ReportScanProgress, ScanProgress } from "./verify";
 import { filesNeedingRepair, pullRepairBatch, repairFiles } from "./repair";
+import { cachedSourceManifest } from "./source-cache";
 
 export type Options = {
   source: string;
@@ -17,6 +18,8 @@ export type Options = {
   verify?: boolean;
   verifyOnly?: boolean;
   repair?: boolean;
+  sourceCache?: string;
+  refreshSourceCache?: boolean;
 };
 
 type DirectoryStats = { bytes: number; files: number };
@@ -27,6 +30,7 @@ export type CopyDependencies = {
   findAdb: (path?: string) => string;
   ensureEmptyDestination: (path: string) => Promise<void>;
   isDeviceReady: (adb: string) => Promise<boolean>;
+  getDeviceSerial: (adb: string) => Promise<string>;
   getTotalBytes: (adb: string, source: string) => Promise<number | null>;
   readRemoteManifest: typeof readRemoteManifest;
   pullRepairBatch: typeof pullRepairBatch;
@@ -52,6 +56,8 @@ Options:
       --verify                  Compare file paths and sizes after copying
       --verify-only             Compare an existing folder without copying
       --repair                  Copy missing or wrong-size files into an existing folder
+      --source-cache PATH       Save or reuse the Android file list with --repair
+      --refresh-source-cache    Rescan Android and refresh the saved list
   -h, --help                    Show this help`;
 
 export function parseOptions(args: string[]): Options {
@@ -61,6 +67,10 @@ export function parseOptions(args: string[]): Options {
     if (key === "-h" || key === "--help") return { ...options, help: true };
     if (key === "--repair") {
       options.repair = true;
+      continue;
+    }
+    if (key === "--refresh-source-cache") {
+      options.refreshSourceCache = true;
       continue;
     }
     if (key === "--preflight" || key === "--verify" || key === "--verify-only") {
@@ -74,6 +84,7 @@ export function parseOptions(args: string[]): Options {
     if (key === "-s" || key === "--source") options.source = value;
     else if (key === "-d" || key === "--destination") options.destination = value;
     else if (key === "--adb") options.adbPath = value;
+    else if (key === "--source-cache") options.sourceCache = resolve(value);
     else if (key === "--interval-seconds") {
       options.intervalSeconds = Number(value);
       if (!Number.isFinite(options.intervalSeconds) || options.intervalSeconds < 1) {
@@ -88,6 +99,10 @@ export function parseOptions(args: string[]): Options {
   }
   if (options.repair && (options.verifyOnly || options.verify || options.preflight)) {
     throw new Error("--repair cannot be combined with --verify-only, --verify, or --preflight");
+  }
+  if (options.sourceCache && !options.repair) throw new Error("--source-cache requires --repair");
+  if (options.refreshSourceCache && !options.sourceCache) {
+    throw new Error("--refresh-source-cache requires --source-cache");
   }
   options.destination = resolve(options.destination);
   return options;
@@ -163,6 +178,12 @@ const defaultDependencies: CopyDependencies = {
     const result = Bun.spawnSync({ cmd: [adb, "get-state"], stdout: "pipe", stderr: "ignore" });
     return result.exitCode === 0 && new TextDecoder().decode(result.stdout).trim() === "device";
   },
+  getDeviceSerial: async (adb) => {
+    const result = Bun.spawnSync([adb, "get-serialno"], { stdout: "pipe", stderr: "pipe" });
+    const serial = result.stdout.toString().trim();
+    if (result.exitCode !== 0 || !serial || serial === "unknown") throw new Error("Could not identify the selected ADB device.");
+    return serial;
+  },
   getTotalBytes: async (adb, source) => {
     const result = Bun.spawnSync({ cmd: [adb, "shell", `du -sk ${shellQuote(source)}`], stdout: "pipe", stderr: "ignore" });
     return result.exitCode === 0 ? parseTotalBytes(new TextDecoder().decode(result.stdout)) : null;
@@ -188,9 +209,17 @@ export async function runCopy(options: Options, overrides: Partial<CopyDependenc
   if (!(await deps.isDeviceReady(adb))) throw new Error("No authorized Android device is ready.");
   const report = deps.onMessage;
   const scanSource = (progress?: ReportScanProgress) => deps.readRemoteManifest(adb, options.source, progress);
-  const manifest = options.verify || options.verifyOnly || options.repair
-    ? await scanForVerification("Android source", options.source, options.intervalSeconds, scanSource, report)
-    : options.preflight ? await scanSource() : undefined;
+  const scanAndroid = () => scanForVerification("Android source", options.source, options.intervalSeconds, scanSource, report);
+  let manifest: Manifest | undefined;
+  if (options.repair && options.sourceCache) {
+    const serial = await deps.getDeviceSerial(adb);
+    manifest = await cachedSourceManifest(options.sourceCache, { serial, source: options.source },
+      options.refreshSourceCache ?? false, scanAndroid, report);
+  } else if (options.verify || options.verifyOnly || options.repair) {
+    manifest = await scanAndroid();
+  } else if (options.preflight) {
+    manifest = await scanSource();
+  }
   if (options.verifyOnly && manifest) {
     return verifyDestination(manifest, options.destination, options.intervalSeconds, report);
   }
@@ -201,8 +230,9 @@ export async function runCopy(options: Options, overrides: Partial<CopyDependenc
     report(`Repair plan: ${paths.length} missing or wrong-size files.`);
     if (paths.length) {
       await repairFiles(adb, options.source, options.destination, manifest, paths, deps.pullRepairBatch, report);
-      const repaired = await scanForVerification("local folder", options.destination, options.intervalSeconds, scanLocal, report);
-      const differences = filesNeedingRepair(manifest, repaired);
+      report(`Rechecking ${paths.length} repaired files.`);
+      const repaired = await readLocalFileSizes(options.destination, paths);
+      const differences = paths.filter((path) => repaired.get(path) !== manifest.get(path));
       if (differences.length) {
         for (const path of differences) report(`Still missing or wrong size: ${JSON.stringify(path)}`);
         return 1;
@@ -284,21 +314,27 @@ async function scanForVerification(
   const started = performance.now();
   let latest: ScanProgress | undefined;
   let lastReported: ScanProgress | undefined;
-  function reportProgress() {
+  function reportProgress(finalTotal?: number) {
     if (!latest) return;
-    const { total, scanned, last } = latest;
+    if (finalTotal !== undefined && latest === lastReported && latest.total !== undefined) return;
+    const total = finalTotal ?? latest.total;
+    const scanned = finalTotal ?? latest.scanned;
+    const last = latest.last;
     const file = last === undefined ? "" : `, last scanned ${JSON.stringify(last)}`;
-    report(`Scanning ${label}: ${scanned}/${total} files, ${total - scanned} remaining${file}.`);
+    const count = total === undefined
+      ? `${scanned} files scanned, total pending`
+      : `${scanned}/${total} files, ${total - scanned} remaining`;
+    report(`Scanning ${label}: ${count}${file}.`);
     lastReported = latest;
   }
   const timer = setInterval(() => {
     if (latest) return reportProgress();
     const elapsed = Math.floor((performance.now() - started) / 1000);
-    report(`Counting files in ${label} (${elapsed}s elapsed).`);
+    report(`Still scanning ${label} (${elapsed}s elapsed).`);
   }, intervalSeconds * 1000);
   try {
     const manifest = await scan((progress) => { latest = progress; });
-    if (latest !== lastReported) reportProgress();
+    reportProgress(manifest.size);
     const summary = label.charAt(0).toUpperCase() + label.slice(1);
     report(`${summary} scan complete: ${manifest.size} files, ${manifestBytes(manifest)} bytes.`);
     return manifest;

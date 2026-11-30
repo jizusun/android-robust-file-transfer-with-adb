@@ -2,7 +2,7 @@ import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 export type Manifest = ReadonlyMap<string, number>;
-export type ScanProgress = { total: number; scanned: number; last?: string };
+export type ScanProgress = { total?: number; scanned: number; last?: string };
 export type ReportScanProgress = (progress: ScanProgress) => void;
 
 export function compareManifests(source: Manifest, destination: Manifest): string[] {
@@ -52,28 +52,19 @@ async function* nulFields(stream: ReadableStream<Uint8Array>) {
   if (pending) throw new Error("Incomplete Android file list.");
 }
 
-async function readRemoteRecords(stream: ReadableStream<Uint8Array>, onProgress: ReportScanProgress): Promise<Manifest> {
+async function readRemoteRecords(stream: ReadableStream<Uint8Array>, onProgress?: ReportScanProgress): Promise<Manifest> {
   const files = new Map<string, number>();
-  let total: number | undefined;
   let sizeField: string | undefined;
   for await (const field of nulFields(stream)) {
-    if (total === undefined) {
-      total = Number(field);
-      if (!/^\d+$/.test(field) || !Number.isSafeInteger(total)) {
-        throw new Error("Invalid Android file count.");
-      }
-      onProgress({ total, scanned: 0 });
-    } else if (sizeField === undefined) {
+    if (sizeField === undefined) {
       sizeField = field;
     } else {
       const last = addRemoteEntry(files, sizeField, field);
-      if (files.size > total) throw new Error("Android file count changed during the scan. Run verification again.");
-      onProgress({ total, scanned: files.size, last });
+      onProgress?.({ scanned: files.size, last });
       sizeField = undefined;
     }
   }
-  if (total === undefined || sizeField !== undefined) throw new Error("Incomplete Android file list.");
-  if (total !== files.size) throw new Error("Android file count changed during the scan. Run verification again.");
+  if (sizeField !== undefined) throw new Error("Incomplete Android file list.");
   return files;
 }
 
@@ -91,18 +82,10 @@ for size in $sizes; do
   shift
 done
 [ "$#" -eq 0 ] || exit 1`;
-  const countBatch = shellQuote('printf "%s\\n" "$#"');
-  const countFiles = `counts=$(find . -type f -exec sh -c ${countBatch} sh {} +) || exit 1
-total=0
-for count in $counts; do total=$((total + count)); done
-printf '%s\\0' "$total"`;
   const script = `cd ${shellQuote(source)} || exit 1
-${onProgress ? countFiles : ""}
 find . -type f -exec sh -c ${shellQuote(batch)} sh {} +`;
   const child = Bun.spawn([adb, "shell", "-T", script], { stdout: "pipe", stderr: "pipe" });
-  const records = onProgress
-    ? readRemoteRecords(child.stdout, onProgress)
-    : new Response(child.stdout).text().then(parseRemoteManifest);
+  const records = readRemoteRecords(child.stdout, onProgress);
   const [exitCode, parsed, error] = await Promise.all([
     child.exited, Promise.allSettled([records]), new Response(child.stderr).text(),
   ]);
@@ -114,7 +97,13 @@ find . -type f -exec sh -c ${shellQuote(batch)} sh {} +`;
   return result.value;
 }
 
-export async function readLocalManifest(root: string, onProgress: ReportScanProgress): Promise<Manifest> {
+type ReadFileSize = (path: string) => Promise<number>;
+
+export async function readLocalManifest(
+  root: string,
+  onProgress: ReportScanProgress,
+  readSize?: ReadFileSize,
+): Promise<Manifest> {
   const paths: string[] = [];
   const pending = [""];
   while (pending.length) {
@@ -125,11 +114,23 @@ export async function readLocalManifest(root: string, onProgress: ReportScanProg
       else if (entry.isFile()) paths.push(path);
     }
   }
+  return readLocalFileSizes(root, paths, onProgress, readSize);
+}
+
+export async function readLocalFileSizes(
+  root: string,
+  paths: string[],
+  onProgress?: ReportScanProgress,
+  readSize: ReadFileSize = async (path) => (await stat(path)).size,
+): Promise<Manifest> {
   const files = new Map<string, number>();
-  onProgress({ total: paths.length, scanned: 0 });
-  for (const path of paths) {
-    files.set(path, (await stat(join(root, path))).size);
-    onProgress({ total: paths.length, scanned: files.size, last: path });
+  onProgress?.({ total: paths.length, scanned: 0 });
+  const concurrency = 16;
+  for (let offset = 0; offset < paths.length; offset += concurrency) {
+    await Promise.all(paths.slice(offset, offset + concurrency).map(async (path) => {
+      files.set(path, await readSize(join(root, path)));
+      onProgress?.({ total: paths.length, scanned: files.size, last: path });
+    }));
   }
   return files;
 }
