@@ -1,0 +1,12 @@
+{
+  "name": "android-robust-file-transfer-with-adb",
+  "version": "0.1.0",
+  "private": true,
+  "bin": {
+    "adb-bulk": "./src/cli.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "test:coverage": "bun test tests/unit --coverage"
+  }
+}

@@ -1,0 +1,2 @@
+[test]
+coverageThreshold = { lines = 1, functions = 1 }
