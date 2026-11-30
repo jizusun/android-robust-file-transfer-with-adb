@@ -79,6 +79,43 @@ test("returns the ADB exit code and reports a failed transfer", () =>
     expect(messages).not.toContain("Copy complete.");
   }));
 
+test("--verify explains the baseline, bulk pull, and comparison in order", () =>
+  withDestination(async (destination) => {
+    const { deps, messages } = fakeAdb();
+    const before = "Verification 1/3: Record Android file paths and sizes before copying.";
+    const during = "Verification 2/3: Run one bulk ADB pull.";
+    const after = "Verification 3/3: Compare the copied file paths and sizes with the pre-copy list.";
+    expect(await runCopy({ ...options(destination), verify: true }, {
+      ...deps,
+      readRemoteManifest: async () => {
+        expect(messages).toContain(before);
+        expect(messages).not.toContain(during);
+        return new Map([["sample.bin", 3]]);
+      },
+      startPull: (_adb, _source, folder) => {
+        expect(messages).toContain(during);
+        expect(messages).not.toContain(after);
+        const copied = join(folder, "remote");
+        const done = mkdir(copied)
+          .then(() => writeFile(join(copied, "sample.bin"), "abc"))
+          .then(() => ({ exitCode: 0, stdout: "", stderr: "" }));
+        return { done, stop: () => {} };
+      },
+    })).toBe(0);
+    expect(messages.filter((message) => message.startsWith("Verification "))).toEqual([before, during, after]);
+    expect(messages.indexOf(after)).toBeLessThan(messages.indexOf("Verified 1 files by path and size."));
+  }));
+
+test("--verify says why the comparison was skipped if the pull fails", () =>
+  withDestination(async (destination) => {
+    const { deps, messages } = fakeAdb(7);
+    expect(await runCopy({ ...options(destination), verify: true }, {
+      ...deps, readRemoteManifest: async () => new Map([["sample.bin", 1024]]),
+    })).toBe(7);
+    expect(messages).toContain("Verification skipped because the ADB pull failed.");
+    expect(messages.some((message) => message.startsWith("Verification 3/3"))).toBe(false);
+  }));
+
 test("preflight stops a copy when the source exceeds available space", () =>
   withDestination(async (destination) => {
     const { deps, messages } = fakeAdb();
@@ -131,6 +168,12 @@ test("repair pulls only missing or wrong-size files and keeps local extras", () 
     expect(await readFile(join(destination, "extra"), "utf8")).toBe("keep");
     expect(messages.filter((message) => message.startsWith('Scanning local folder "'))).toHaveLength(1);
     expect(messages).toContain("Rechecking 2 repaired files.");
+    expect(messages.filter((message) => /^Repair \d\/4:/.test(message))).toEqual([
+      "Repair 1/4: Scan Android for file paths and sizes.",
+      "Repair 2/4: Compare the local file paths and sizes with the source list.",
+      "Repair 3/4: Pull only missing and wrong-size files.",
+      "Repair 4/4: Recheck the files just copied.",
+    ]);
     expect(messages.at(-1)).toContain("Repair complete");
   }));
 
@@ -252,6 +295,9 @@ test("repair reuses an explicit source cache and refreshes it on request", () =>
     expect([first, second]).toEqual([0, 0]);
     expect(readRemoteManifest).toHaveBeenCalledTimes(1);
     expect(messages.some((message) => message.includes("Using cached Android source list"))).toBe(true);
+    expect(messages).toContain("Repair 1/4: Load the saved source list or scan Android to build it.");
+    expect(messages).toContain("Repair 3/4: No files need copying.");
+    expect(messages).toContain("Repair 4/4: The local scan already verified all source paths and sizes.");
     expect(await runCopy({ ...repair, refreshSourceCache: true }, dependencies)).toBe(0);
     expect(readRemoteManifest).toHaveBeenCalledTimes(2);
   }));

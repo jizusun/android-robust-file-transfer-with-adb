@@ -225,10 +225,15 @@ export async function runCopy(options: Options, overrides: Partial<CopyDependenc
   if (options.repair && options.sourceCache) {
     await assertCacheOutsideBackup(options.sourceCache, options.destination);
     report(`Android source cache: ${options.sourceCache}`);
+    report(options.refreshSourceCache
+      ? "Repair 1/4: Scan Android and refresh the saved source list."
+      : "Repair 1/4: Load the saved source list or scan Android to build it.");
     const serial = await deps.getDeviceSerial(adb);
     manifest = await cachedSourceManifest(options.sourceCache, { serial, source: options.source },
       options.refreshSourceCache ?? false, scanAndroid, report);
   } else if (options.verify || options.verifyOnly || options.repair) {
+    if (options.verify) report("Verification 1/3: Record Android file paths and sizes before copying.");
+    if (options.repair) report("Repair 1/4: Scan Android for file paths and sizes.");
     manifest = await scanAndroid();
   } else if (options.preflight) {
     manifest = await scanSource();
@@ -237,12 +242,15 @@ export async function runCopy(options: Options, overrides: Partial<CopyDependenc
     return verifyDestination(manifest, options.destination, options.intervalSeconds, report);
   }
   if (options.repair && manifest) {
+    report("Repair 2/4: Compare the local file paths and sizes with the source list.");
     const scanLocal = (progress: ReportScanProgress) => readLocalManifest(options.destination, progress);
     const destination = await scanForVerification("local folder", options.destination, options.intervalSeconds, scanLocal, report);
     const paths = filesNeedingRepair(manifest, destination);
     report(`Repair plan: ${paths.length} missing or wrong-size files.`);
     if (paths.length) {
+      report("Repair 3/4: Pull only missing and wrong-size files.");
       await repairFiles(adb, options.source, options.destination, manifest, paths, deps.pullRepairBatch, report);
+      report("Repair 4/4: Recheck the files just copied.");
       report(`Rechecking ${paths.length} repaired files.`);
       const repaired = await readLocalFileSizes(options.destination, paths);
       const differences = paths.filter((path) => repaired.get(path) !== manifest.get(path));
@@ -250,6 +258,9 @@ export async function runCopy(options: Options, overrides: Partial<CopyDependenc
         for (const path of differences) report(`Still missing or wrong size: ${JSON.stringify(path)}`);
         return 1;
       }
+    } else {
+      report("Repair 3/4: No files need copying.");
+      report("Repair 4/4: The local scan already verified all source paths and sizes.");
     }
     report(`Repair complete. Verified ${manifest.size} source files by path and size.`);
     return 0;
@@ -265,6 +276,7 @@ export async function runCopy(options: Options, overrides: Partial<CopyDependenc
   } else {
     totalBytes = await deps.getTotalBytes(adb, options.source);
   }
+  if (options.verify) report("Verification 2/3: Run one bulk ADB pull.");
   const transfer = deps.startPull(adb, options.source, options.destination);
   let interrupted = false;
   const stop = () => { interrupted = true; transfer.stop(); };
@@ -296,10 +308,12 @@ export async function runCopy(options: Options, overrides: Partial<CopyDependenc
       const details = `${result.stderr}\n${result.stdout}`.trim().split(/\r?\n/).slice(-8).join("\n");
       if (details) deps.onMessage(details);
       deps.onMessage(`adb pull failed with exit code ${result.exitCode}.`);
+      if (options.verify) report("Verification skipped because the ADB pull failed.");
       return result.exitCode || 1;
     }
     if (interrupted) return 130;
     if (options.verify && manifest) {
+      report("Verification 3/3: Compare the copied file paths and sizes with the pre-copy list.");
       const copiedFolder = join(options.destination, posix.basename(options.source));
       if (await verifyDestination(manifest, copiedFolder, options.intervalSeconds, report)) return 1;
     }
