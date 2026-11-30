@@ -1,9 +1,14 @@
 import { expect, test } from "bun:test";
-import { calculateProgress, formatForcedSpeed, formatProgress, parseAdbProgress, parseTotalBytes } from "../../lib/progress";
+import { calculateProgress, formatForcedSpeed, formatProgress, formatScanSize, parseAdbProgress, parseTotalBytes } from "../../lib/progress";
 import { bulkLayout, formatFileList, formatRsyncProgress, formatRsyncSummary } from "../../lib/rsync-output";
 import { join } from "node:path";
 
 const MiB = 1024 ** 2;
+
+test("shows scan totals in decimal megabytes to two places", () => {
+  expect(formatScanSize(6_072_562_810)).toBe("6072.56 MB");
+  expect(formatScanSize(8_212)).toBe("0.01 MB");
+});
 
 test("formats a live write rate with ADB's overall percent when available", () => {
   expect(parseAdbProgress("[ 76%] /sdcard/Download/a.mp3: 14%")).toBe(76);

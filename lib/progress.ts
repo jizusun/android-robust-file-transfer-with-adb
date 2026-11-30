@@ -40,6 +40,10 @@ export function formatForcedSpeed(bytes: number, previousBytes: number, seconds:
   return `${progress}${megabytesPerSecond.toFixed(2)} MiB/s (approx.)`;
 }
 
+export function formatScanSize(bytes: number): string {
+  return `${(bytes / 1_000_000).toFixed(2)} MB`;
+}
+
 export function formatProgress(progress: Progress): string {
   const gb = (progress.bytes / (1024 ** 3)).toFixed(2);
   const percent = progress.percent === null ? "" : `${progress.percent.toFixed(1)}% | `;

@@ -1,7 +1,7 @@
 import { lstat, mkdir, readdir, stat, statfs } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Options } from "../lib/cli";
-import { calculateProgress, formatProgress } from "../lib/progress";
+import { calculateProgress, formatProgress, formatScanSize } from "../lib/progress";
 import { filesNeedingRepair, isWindowsLongPathFailure } from "../lib/repair";
 import { bulkLayout, formatFileList, formatRsyncProgress, formatRsyncSummary } from "../lib/rsync-output";
 import { compareManifests, planUpdates } from "../lib/verify";
@@ -334,7 +334,7 @@ async function scanForVerification(
     });
     reportProgress(manifest.size);
     const summary = label.charAt(0).toUpperCase() + label.slice(1);
-    report(`${summary} scan complete: ${manifest.size} files, ${manifestBytes(manifest)} bytes.`);
+    report(`${summary} scan complete: ${manifest.size} files, ${formatScanSize(manifestBytes(manifest))}.`);
     return manifest;
   } finally {
     clearInterval(timer);
